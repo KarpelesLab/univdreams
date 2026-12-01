@@ -88,4 +88,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: msrv
-      - run: cargo check --all-targets --all-features
+      # rust-toolchain.toml pins `stable`, which would otherwise win over
+      # the toolchain installed above.
+      - run: cargo +1.89 check --all-targets --all-features

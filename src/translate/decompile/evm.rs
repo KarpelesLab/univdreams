@@ -948,14 +948,19 @@ fn abi_head(sig: &str) -> Option<AbiHead<'_>> {
     let types = split_types(inner)?;
     let mut words = Vec::new();
     for (k, t) in types.iter().enumerate() {
-        match head_words(t)? {
-            // A well-known struct names its members (`param0.hooks`).
-            HeadWords::Static(n)
-                if let Some((_, fields)) = crate::signatures::evm::struct_fields(t)
-                    && fields.len() == n =>
-            {
-                words.extend(fields.iter().map(|f| format!("param{k}.{f}")));
-            }
+        let head = head_words(t)?;
+        // A well-known struct names its members (`param0.hooks`).
+        let members = match head {
+            HeadWords::Static(n) => crate::signatures::evm::struct_fields(t)
+                .map(|(_, fields)| fields)
+                .filter(|fields| fields.len() == n),
+            HeadWords::Dynamic => None,
+        };
+        if let Some(fields) = members {
+            words.extend(fields.iter().map(|f| format!("param{k}.{f}")));
+            continue;
+        }
+        match head {
             HeadWords::Static(n) if n > 1 => {
                 words.extend((0..n).map(|j| format!("param{k}.f{j}")));
             }
