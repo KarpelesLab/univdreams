@@ -287,8 +287,97 @@ pub fn disassemble(
     }
 }
 
+/// One instruction an [`InsnDecoder`] read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decoded {
+    /// Its length in bytes.
+    pub len: usize,
+    /// Its text.
+    pub text: String,
+    /// Execution doesn't go on past it: a return or unconditional jump.
+    pub ends: bool,
+    /// Its direct branch, `(target, is a call)`.
+    pub branch: Branch,
+}
+
+/// Reads one instruction at a time for [`decode_stream`]: SLEIGH's
+/// engine, or a hand-written decoder ([`super::native`]).
+pub trait InsnDecoder {
+    /// The instruction at the start of `bytes`, loaded at `at`; `None`
+    /// if the bytes don't decode.
+    fn decode(&mut self, bytes: &[u8], at: u64) -> Option<Decoded>;
+
+    /// Instructions start at multiples of this.
+    fn alignment(&self) -> usize {
+        1
+    }
+
+    /// Set context field `field` (ARM's `TMode`) from here on.
+    fn set_context(&mut self, _field: &str, _value: i64) {}
+
+    /// Whether instructions are grouped in packets (Hexagon).
+    fn has_packets(&self) -> bool {
+        false
+    }
+
+    /// For packets: whether the instruction `insn` ends its packet.
+    fn ends_packet(&self, _insn: &[u8]) -> bool {
+        true
+    }
+
+    /// Back to the initial state: the start of a packet.
+    fn reset(&mut self) {}
+}
+
+/// SLEIGH's engine as an [`InsnDecoder`].
 #[cfg(feature = "sleigh")]
-#[allow(clippy::cast_possible_truncation)] // offsets fit: checked by the caller
+struct Sleigh<'a> {
+    lang: &'a crate::arch::sleigh::Language,
+    d: crate::arch::sleigh::Disassembler<'a>,
+    /// Word-addressed code's branch targets aren't byte addresses.
+    flow: bool,
+}
+
+#[cfg(feature = "sleigh")]
+impl InsnDecoder for Sleigh<'_> {
+    fn decode(&mut self, bytes: &[u8], at: u64) -> Option<Decoded> {
+        let (len, text) = self.d.decode(bytes, at)?;
+        let (mut ends, mut branch) = (false, None);
+        if self.flow {
+            let f = self.d.flow();
+            branch = f.call.map(|to| (to, true)).or(f.jump.map(|to| (to, false)));
+            ends = f.ends;
+        }
+        Some(Decoded {
+            len,
+            text,
+            ends,
+            branch,
+        })
+    }
+
+    fn alignment(&self) -> usize {
+        self.lang.alignment()
+    }
+
+    fn set_context(&mut self, field: &str, value: i64) {
+        self.d.set_context(field, value);
+    }
+
+    fn has_packets(&self) -> bool {
+        self.lang.has_packets()
+    }
+
+    fn ends_packet(&self, insn: &[u8]) -> bool {
+        self.d.ends_packet(insn)
+    }
+
+    fn reset(&mut self) {
+        self.d.reset();
+    }
+}
+
+#[cfg(feature = "sleigh")]
 fn decode_all(
     lang: &crate::arch::sleigh::Language,
     addr: u64,
@@ -296,23 +385,41 @@ fn decode_all(
     modes: &[(u64, Mode)],
     starts: &[u64],
 ) -> Code {
-    let mut d = lang.disassembler();
+    let mut d = Sleigh {
+        lang,
+        d: lang.disassembler(),
+        flow: lang.byte_addressed(),
+    };
+    decode_stream(&mut d, addr, bytes, modes, starts)
+}
+
+/// `bytes` at `addr` disassembled with `d`, switching [`Mode`] at
+/// `modes`' addresses and starting an instruction at each of `starts`
+/// (both sorted). Bytes that don't decode are kept as `.byte`. The
+/// caller checks that offsets into `bytes` fit a `u32`.
+#[allow(clippy::cast_possible_truncation)] // offsets fit: checked by the caller
+pub fn decode_stream(
+    d: &mut dyn InsnDecoder,
+    addr: u64,
+    bytes: &[u8],
+    modes: &[(u64, Mode)],
+    starts: &[u64],
+) -> Code {
     let mut code = Code {
         addr,
         ..Code::default()
     };
-    // Word-addressed code's branch targets aren't byte addresses.
-    let flow = lang.byte_addressed();
     let mut off = 0usize;
     let mut next_mode = 0;
     let mut next_start = 0;
     let mut data = false;
     // The shortest instruction decoded so far: bytes that don't decode
-    // are skipped up to the next multiple of it (and of the spec's
+    // are skipped up to the next multiple of it (and of the decoder's
     // alignment), so fixed-width code (ARM, MIPS) stays in step.
     let mut shortest = usize::MAX;
     // Hexagon: the words of the packet read so far.
-    let packets = lang.has_packets();
+    let packets = d.has_packets();
+    let alignment = d.alignment();
     let mut packet: Vec<Word> = Vec::new();
     let limit =
         |from: u64| usize::try_from(from - addr).map_or(bytes.len(), |o| o.min(bytes.len()));
@@ -343,15 +450,18 @@ fn decode_all(
             off += chunk.len();
             continue;
         }
-        if let Some((len, text)) = d.decode(&bytes[off..end], at) {
+        if let Some(Decoded {
+            len,
+            text,
+            ends,
+            branch,
+        }) = d
+            .decode(&bytes[off..end], at)
+            .filter(|i| (1..=end - off).contains(&i.len))
+        {
             let mut flags = DECODED;
-            let mut branch = None;
-            if flow {
-                let f = d.flow();
-                branch = f.call.map(|to| (to, true)).or(f.jump.map(|to| (to, false)));
-                if f.ends {
-                    flags |= ENDS;
-                }
+            if ends {
+                flags |= ENDS;
             }
             if text == "nop" {
                 flags |= NOP;
@@ -375,9 +485,7 @@ fn decode_all(
                 code.flush_partial(&mut packet);
                 d.reset();
             }
-            let step =
-                lang.alignment()
-                    .max(if shortest == usize::MAX { 1 } else { shortest }) as u64;
+            let step = alignment.max(if shortest == usize::MAX { 1 } else { shortest }) as u64;
             let next = (at / step + 1) * step;
             let skip = usize::try_from(next - at).map_or(1, |n| n.min(end - off).max(1));
             code.push(off, byte_stmt(&bytes[off..off + skip]), 0, None);
@@ -388,17 +496,17 @@ fn decode_all(
     code
 }
 
-#[cfg(feature = "sleigh")]
-fn byte_stmt(chunk: &[u8]) -> Stmt {
+/// Bytes that aren't instructions: `.byte 0xNN, …`.
+#[must_use]
+pub fn byte_stmt(chunk: &[u8]) -> Stmt {
     let text: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
     Stmt::asm(format!(".byte {}", text.join(", ")), chunk.to_vec())
 }
 
 /// A direct branch: `(target, is a call)`.
-type Branch = Option<(u64, bool)>;
+pub type Branch = Option<(u64, bool)>;
 
 /// One word of a packet read so far: offset, statement, flags, branch.
-#[cfg(feature = "sleigh")]
 type Word = (usize, Stmt, u8, Branch);
 
 impl Code {
@@ -424,7 +532,6 @@ impl Code {
     /// A whole packet (Hexagon) as one statement, `{ a ; b }`, its
     /// words' bytes pinned together: it ends the flow if one does, and
     /// branches where the first call (or else branch) of its goes.
-    #[cfg(feature = "sleigh")]
     fn push_packet(&mut self, packet: Vec<Word>) {
         let Some(&(off, ..)) = packet.first() else {
             return;
@@ -454,7 +561,6 @@ impl Code {
 
     /// The words of a packet that doesn't end where it should, each on
     /// its own.
-    #[cfg(feature = "sleigh")]
     fn flush_partial(&mut self, packet: &mut Vec<Word>) {
         for (off, stmt, flags, branch) in packet.drain(..) {
             self.push(off, stmt, flags, branch);
@@ -709,29 +815,42 @@ pub fn functions(codes: &[&Code], known: &Known) -> Known {
     out
 }
 
-/// `text` with each hex number equal to `to` replaced by `name`.
+/// `text` with each hex number equal to `to` replaced by `name`: a word
+/// `0x1234`, or `1234h` as Intel syntax writes it.
 fn rename_target(text: &str, to: u64, name: &str) -> String {
+    let hex_value = |word: &str| -> Option<u64> {
+        let digits = match word.strip_prefix("0x") {
+            Some(digits) => digits,
+            None if word.starts_with(|c: char| c.is_ascii_digit()) => {
+                word.strip_suffix('h').or_else(|| word.strip_suffix('H'))?
+            }
+            None => return None,
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        u64::from_str_radix(digits, 16).ok()
+    };
     let mut out = String::with_capacity(text.len() + name.len());
     let mut rest = text;
-    while let Some(p) = rest.find("0x") {
-        let (before, hex) = rest.split_at(p);
-        let digits = hex[2..]
-            .find(|c: char| !c.is_ascii_hexdigit())
-            .unwrap_or(hex.len() - 2);
-        let word_start = before
-            .chars()
-            .next_back()
-            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
-        out.push_str(before);
-        if word_start && digits > 0 && u64::from_str_radix(&hex[2..2 + digits], 16).ok() == Some(to)
-        {
+    while !rest.is_empty() {
+        let len = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        let (word, after) = rest.split_at(len);
+        if word.is_empty() {
+            let c = after.chars().next().map_or(1, char::len_utf8);
+            out.push_str(&after[..c]);
+            rest = &after[c..];
+            continue;
+        }
+        if hex_value(word) == Some(to) {
             out.push_str(name);
         } else {
-            out.push_str(&hex[..2 + digits]);
+            out.push_str(word);
         }
-        rest = &hex[2 + digits..];
+        rest = after;
     }
-    out.push_str(rest);
     out
 }
 
@@ -831,6 +950,10 @@ mod tests {
         assert_eq!(rename_target("b 0x80001", 0x8000, "f"), "b 0x80001");
         assert_eq!(rename_target("x r0x8000", 0x8000, "f"), "x r0x8000");
         assert_eq!(rename_target("j 0x8000;0x8000", 0x8000, "f"), "j f;f");
+        assert_eq!(rename_target("call 00008000h", 0x8000, "f"), "call f");
+        assert_eq!(rename_target("jmp short 8000H", 0x8000, "f"), "jmp short f");
+        assert_eq!(rename_target("mov ah,0", 0, "f"), "mov ah,0");
+        assert_eq!(rename_target("ld 0x, 0h", 0, "f"), "ld 0x, f");
     }
 
     /// The functions `code` splits into: (name, address, statements).

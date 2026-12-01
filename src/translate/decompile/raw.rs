@@ -4,6 +4,7 @@
 //! module naming its architecture, so it compiles back byte for byte
 //! and the architecture is recorded for when a decoder lands.
 
+use super::sleigh::Known;
 use crate::ast::{Field, Item, Module, UdFile, Value};
 
 /// `@raw` blocks are split at this size so the source stays editable
@@ -17,7 +18,19 @@ const THUMB: &[super::sleigh::Mode] = &[super::sleigh::Mode::Context("TMode", 1)
 /// `arch` (`"unknown"` when nothing says what it is).
 #[must_use]
 pub fn decompile_raw_opaque(bytes: &[u8], arch: &str, load_addr: u64) -> UdFile {
-    decompile_raw(bytes, arch, load_addr, true)
+    decompile_raw(bytes, arch, load_addr, true, &Known::new())
+}
+
+/// [`decompile_raw_opaque`] (or [`decompile_raw_guessed`] without an
+/// `arch`) for code a header says is entered at `entry`: a function
+/// named `entry` starts there.
+#[must_use]
+pub fn decompile_raw_entry(bytes: &[u8], arch: Option<&str>, load_addr: u64, entry: u64) -> UdFile {
+    let known = Known::from([(entry, "entry".to_string())]);
+    match arch {
+        Some(arch) => decompile_raw(bytes, arch, load_addr, true, &known),
+        None => guessed(bytes, load_addr, &known).0,
+    }
 }
 
 /// Largest image disassembled for a guessed CPU; larger ones (whole
@@ -34,13 +47,33 @@ pub fn decompile_raw_guessed(
     bytes: &[u8],
     load_addr: u64,
 ) -> (UdFile, Option<crate::analysis::cpu_detect::CpuGuess>) {
+    guessed(bytes, load_addr, &Known::new())
+}
+
+fn guessed(
+    bytes: &[u8],
+    load_addr: u64,
+    known: &Known,
+) -> (UdFile, Option<crate::analysis::cpu_detect::CpuGuess>) {
     let guess = crate::analysis::cpu_detect::detect_cpu(bytes);
     let arch = guess.map_or("unknown", |g| g.cpu.arch);
     let disassemble = bytes.len() <= GUESS_DISASSEMBLY_LIMIT;
-    (decompile_raw(bytes, arch, load_addr, disassemble), guess)
+    (
+        decompile_raw(bytes, arch, load_addr, disassemble, known),
+        guess,
+    )
 }
 
-fn decompile_raw(bytes: &[u8], arch: &str, load_addr: u64, disassemble: bool) -> UdFile {
+/// `bytes` at `load_addr` as a raw image of `arch`, disassembled if
+/// `disassemble` and a decoder reads `arch`, functions starting at the
+/// `known` ones.
+fn decompile_raw(
+    bytes: &[u8],
+    arch: &str,
+    load_addr: u64,
+    disassemble: bool,
+    known: &Known,
+) -> UdFile {
     let field = |name: &str, value| Field {
         name: name.into(),
         value,
@@ -56,6 +89,14 @@ fn decompile_raw(bytes: &[u8], arch: &str, load_addr: u64, disassemble: bool) ->
             ),
         ],
     };
+    // x86 and AArch64: the hand-written decoders.
+    if let Some(native) = super::native::Native::from_arch(arch)
+        && disassemble
+        && !bytes.is_empty()
+        && let Some(items) = super::native::code_items(native, load_addr, bytes, known)
+    {
+        return UdFile { module, items };
+    }
     // Disassembled when a SLEIGH spec covers `arch`; Thumb is ARM's
     // language started in Thumb mode.
     let (language, modes) = match arch.to_ascii_lowercase().as_str() {
@@ -66,15 +107,7 @@ fn decompile_raw(bytes: &[u8], arch: &str, load_addr: u64, disassemble: bool) ->
     let modes: Vec<_> = modes.iter().map(|&m| (load_addr, m)).collect();
     let code = language
         .filter(|_| disassemble && !bytes.is_empty())
-        .and_then(|lang| {
-            super::sleigh::code_items_with(
-                lang,
-                load_addr,
-                bytes,
-                &modes,
-                &super::sleigh::Known::new(),
-            )
-        });
+        .and_then(|lang| super::sleigh::code_items_with(lang, load_addr, bytes, &modes, known));
     if let Some(items) = code {
         return UdFile { module, items };
     }

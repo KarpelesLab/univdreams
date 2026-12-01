@@ -106,8 +106,9 @@ fn headerless_code_of_a_detected_cpu() {
         assert_eq!(guess.cpu.arch, arch);
         let text = decompile_raw_opaque_to_text(&bytes, guess.cpu.arch, 0x1000);
         assert!(text.contains(&format!("arch: \"{arch}\"")), "{text}");
-        // No SLEIGH spec here for x86 or AArch64: labelled bytes.
-        if cfg!(feature = "sleigh") && !matches!(arch, "x86" | "aarch64") {
+        // x86 and AArch64 through the hand-written decoders, the rest
+        // with SLEIGH.
+        if cfg!(feature = "sleigh") || matches!(arch, "x86" | "aarch64") {
             assert!(text.contains("@asm("), "{arch}: not disassembled");
         }
         let ast = parse(&text).unwrap_or_else(|e| panic!("{arch}: parse: {e}"));
@@ -127,6 +128,25 @@ fn elf_without_section_headers() {
     assert!(text.contains("section: \"segment"), "{text}");
     assert!(text.contains("@section(\"segment"), "{text}");
     assert_eq!(text.contains("@asm("), cfg!(feature = "sleigh"));
+}
+
+#[test]
+fn x86_elf_without_section_headers() {
+    // x86-64 and i386 ELF, their section header tables dropped: the
+    // executable segment is disassembled with the x86 decoder, split
+    // into functions at the entry point and call targets.
+    for (name, shoff, shnum) in [
+        ("sqrt-gcc13-O0", 40..48, 60..64),
+        ("sqrt-gcc13-O0-m32", 32..36, 48..52),
+    ] {
+        let mut bytes = fixture(name);
+        bytes[shoff].fill(0);
+        bytes[shnum].fill(0);
+        let text = elf_round_trip(&bytes);
+        assert!(text.contains("@section(\"segment"), "{name}: {text}");
+        assert!(text.contains("fn _start()"), "{name}: {text}");
+        assert!(text.contains("@asm(\"call sub_"), "{name}: {text}");
+    }
 }
 
 #[test]

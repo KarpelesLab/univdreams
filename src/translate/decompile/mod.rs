@@ -44,6 +44,7 @@ pub(crate) mod evm_lift;
 mod expr;
 mod idioms;
 pub mod macho;
+pub mod native;
 pub mod ne;
 mod patterns;
 pub mod pe;
@@ -209,14 +210,23 @@ fn sleigh_sections(
         .collect()
 }
 
+/// How an ELF without section headers has its segments' code read.
+#[derive(Debug, Clone, Copy)]
+enum SegmentDecoder<'a> {
+    /// A SLEIGH language.
+    Sleigh(&'a str),
+    /// A hand-written decoder.
+    Native(native::Native),
+}
+
 /// An ELF without section headers: its executable segments' bytes as
-/// `@section` blocks the padding entries name, disassembled with SLEIGH
-/// `language`.
+/// `@section` blocks the padding entries name, disassembled with
+/// `decoder`.
 fn segment_code(
     elf: &Elf64File,
-    language: Option<&str>,
+    decoder: Option<SegmentDecoder<'_>>,
 ) -> (Vec<build_module::CodePadding>, Vec<Item>) {
-    let Some(language) = language.filter(|_| elf.shdrs.is_empty()) else {
+    let Some(decoder) = decoder.filter(|_| elf.shdrs.is_empty()) else {
         return (Vec::new(), Vec::new());
     };
     let code = build_module::code_padding(elf);
@@ -231,11 +241,20 @@ fn segment_code(
         };
         found.push((c, data));
     }
-    let parts: Vec<SleighPart<'_>> = found
-        .iter()
-        .map(|&(c, data)| (c.addr, data, sleigh_modes(elf, &[], None, c.addr, data)))
-        .collect();
-    let bodies = sleigh_parts(language, &sleigh_known(elf), &parts, true);
+    let bodies = match decoder {
+        SegmentDecoder::Sleigh(language) => {
+            let parts: Vec<SleighPart<'_>> = found
+                .iter()
+                .map(|&(c, data)| (c.addr, data, sleigh_modes(elf, &[], None, c.addr, data)))
+                .collect();
+            sleigh_parts(language, &sleigh_known(elf), &parts, true)
+        }
+        SegmentDecoder::Native(native) => {
+            let parts: Vec<native::Part<'_>> =
+                found.iter().map(|&(c, data)| (c.addr, data)).collect();
+            native::code_parts(native, &sleigh_known(elf), &parts)
+        }
+    };
     let items = found
         .iter()
         .zip(bodies)
@@ -367,7 +386,12 @@ fn decompile_arch(elf: &Elf64File, arch: Arch, options: &Options) -> Result<UdFi
         None
     };
     // No section headers: executable segments are code all the same.
-    let (code_padding, segment_items) = segment_code(elf, sleigh_language);
+    let segment_decoder = match arch {
+        Arch::X86 { bitness } => Some(SegmentDecoder::Native(native::Native::X86(bitness))),
+        Arch::Aarch64 => Some(SegmentDecoder::Native(native::Native::Aarch64)),
+        Arch::Bpf { .. } | Arch::Opaque => sleigh_language.map(SegmentDecoder::Sleigh),
+    };
+    let (code_padding, segment_items) = segment_code(elf, segment_decoder);
     let module = build_module::build_module(elf, &code_padding);
     // A relocatable object is decompiled with its sections at
     // addresses of their own; its headers keep theirs.
@@ -478,8 +502,6 @@ fn decompile_arch(elf: &Elf64File, arch: Arch, options: &Options) -> Result<UdFi
             items: section_items,
         });
     }
-    items.extend(segment_items);
-
     // After every section is built, harvest the jump-table
     // metadata from `Stmt::Switch` instances and replace the
     // corresponding `@raw` byte run in `.rodata` (or any other
@@ -519,6 +541,9 @@ fn decompile_arch(elf: &Elf64File, arch: Arch, options: &Options) -> Result<UdFi
         }
         Arch::Aarch64 | Arch::Opaque => {}
     }
+    // Segments' code keeps its pinned bytes: it isn't functions the
+    // lowering knows, just instructions.
+    items.extend(segment_items);
 
     Ok(UdFile { module, items })
 }
