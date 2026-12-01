@@ -17,7 +17,8 @@
 //! * [`wasm`] — WebAssembly modules (`WasmFile`).
 //! * Firmware containers: [`ihex`] (Intel HEX), [`srec`] (Motorola
 //!   S-records), [`titxt`] (TI-TXT), [`gzip`] (gzip members and
-//!   inflate).
+//!   inflate), [`dtb`] (flattened device trees), [`uimage`] (U-Boot
+//!   legacy images).
 //!
 //! These were four separate crates (`ud-format-elf`,
 //! `-pe`, `-macho`, `-raw`); they were merged because they
@@ -25,6 +26,7 @@
 //! and four single-file crates was more granularity than the
 //! project's scope warranted.
 
+pub mod dtb;
 pub mod elf;
 pub mod evm;
 pub mod gzip;
@@ -37,4 +39,5 @@ pub mod solana;
 pub mod srec;
 pub mod text_records;
 pub mod titxt;
+pub mod uimage;
 pub mod wasm;

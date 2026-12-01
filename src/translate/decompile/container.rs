@@ -57,7 +57,10 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
         .iter()
         .copied()
         .find(|b| !b.is_ascii_whitespace() && ![0xEF, 0xBB, 0xBF].contains(b));
-    matches!(first, Some(b':' | b'S' | b'@')) || bytes.starts_with(&crate::format::gzip::MAGIC)
+    matches!(first, Some(b':' | b'S' | b'@'))
+        || bytes.starts_with(&crate::format::gzip::MAGIC)
+        || bytes.starts_with(&crate::format::dtb::MAGIC.to_be_bytes())
+        || bytes.starts_with(&crate::format::uimage::MAGIC.to_be_bytes())
 }
 
 /// Decompile `bytes` as a container, if one of the known formats
@@ -66,7 +69,7 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
 #[must_use]
 pub fn decompile_container(bytes: &[u8], arch: Option<&str>) -> Option<UdFile> {
     for opaque in [false, true] {
-        let ast = build(bytes, arch, 0, opaque)?;
+        let ast = build(bytes, arch, 0, 0, opaque)?;
         if compiles_back(&ast, bytes) {
             return Some(ast);
         }
@@ -113,7 +116,7 @@ pub fn decompile_embedded(
         return flat();
     }
     if depth < MAX_DEPTH
-        && let Some(ast) = build(bytes, arch, depth + 1, false)
+        && let Some(ast) = build(bytes, arch, load_addr, depth + 1, false)
     {
         return ast;
     }
@@ -126,17 +129,27 @@ type ParseFn = fn(&[u8], &mut Builder) -> Option<Vec<Field>>;
 
 /// Every container format, tried in order.
 const FORMATS: &[(&str, ParseFn)] = &[
+    ("gzip", gzip),
+    ("uimage", uimage),
+    ("dtb", dtb),
     ("ihex", ihex),
     ("srec", srec),
     ("titxt", titxt),
-    ("gzip", gzip),
 ];
 
 /// The container `bytes` parse as, with each payload decompiled, not
 /// yet checked.
-fn build(bytes: &[u8], arch: Option<&str>, depth: usize, opaque: bool) -> Option<UdFile> {
+fn build(
+    bytes: &[u8],
+    arch: Option<&str>,
+    load_addr: u64,
+    depth: usize,
+    opaque: bool,
+) -> Option<UdFile> {
     let mut b = Builder {
         arch,
+        module_arch: None,
+        load_addr,
         depth,
         opaque,
         parts: Vec::new(),
@@ -153,6 +166,11 @@ fn build(bytes: &[u8], arch: Option<&str>, depth: usize, opaque: bool) -> Option
 /// Collects a container's payload sections and their `parts` entries.
 struct Builder<'a> {
     arch: Option<&'a str>,
+    /// The CPU the container's header names, for its `@module.arch`.
+    module_arch: Option<&'static str>,
+    /// Where the container's outer image is loaded: a compressed
+    /// payload is loaded there too.
+    load_addr: u64,
     depth: usize,
     opaque: bool,
     parts: Vec<Field>,
@@ -163,6 +181,14 @@ impl Builder<'_> {
     /// Add payload `name`, `bytes` at `addr`, decompiled as what it is.
     fn part(&mut self, name: &str, addr: u64, bytes: &[u8]) {
         let inner = decompile_embedded(bytes, self.arch, addr, self.depth, self.opaque);
+        self.push(name, addr, inner);
+    }
+
+    /// Add payload `name` like [`Builder::part`], a flat image of
+    /// `arch` unless `--arch` said otherwise.
+    fn part_of_arch(&mut self, name: &str, addr: u64, bytes: &[u8], arch: Option<&str>) {
+        let arch = self.arch.or(arch);
+        let inner = decompile_embedded(bytes, arch, addr, self.depth, self.opaque);
         self.push(name, addr, inner);
     }
 
@@ -198,7 +224,10 @@ impl Builder<'_> {
         UdFile {
             module: Module {
                 fields: vec![
-                    field("arch", Value::String(self.arch.unwrap_or("unknown").into())),
+                    field(
+                        "arch",
+                        Value::String(self.arch.or(self.module_arch).unwrap_or("unknown").into()),
+                    ),
                     field("format", Value::String(format.into())),
                     field("build", Value::Block(fields)),
                 ],
@@ -616,7 +645,201 @@ fn gzip(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     fields.push(int("crc32", g.crc32));
     fields.push(int("isize", g.isize));
     b.blob(&mut fields, "trailer", &g.trailer);
-    b.part("payload", 0, &g.payload);
+    b.part("payload", b.load_addr, &g.payload);
     b.raw_part("deflate", &g.stream);
+    Some(fields)
+}
+
+/// Property values larger than this become a part of their own (a FIT
+/// image's kernel, ramdisk, …), decompiled as what they are.
+const FDT_PART_VALUE: usize = 1024;
+
+fn dtb(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
+    use crate::format::dtb::{Fdt, Token};
+    let fdt = Fdt::parse(bytes)?;
+    if fdt.write_to_vec() != bytes {
+        return None;
+    }
+    let h = fdt.header;
+    let mut fields = vec![
+        int("version", h.version),
+        int("last_comp_version", h.last_comp_version),
+    ];
+    if h.version >= 2 {
+        fields.push(int("boot_cpuid_phys", h.boot_cpuid_phys));
+    }
+    // Offsets and sizes only when they aren't the compact layout.
+    let canon = fdt.canonical_layout();
+    for (name, got, want) in [
+        ("totalsize", h.totalsize, canon.totalsize),
+        ("off_mem_rsvmap", h.off_mem_rsvmap, canon.off_mem_rsvmap),
+        ("off_dt_struct", h.off_dt_struct, canon.off_dt_struct),
+        ("off_dt_strings", h.off_dt_strings, canon.off_dt_strings),
+        ("size_dt_strings", h.size_dt_strings, canon.size_dt_strings),
+        ("size_dt_struct", h.size_dt_struct, canon.size_dt_struct),
+    ] {
+        if got != want {
+            fields.push(int(name, got));
+        }
+    }
+    if !fdt.rsvmap.is_empty() {
+        let map = fdt
+            .rsvmap
+            .iter()
+            .map(|&(a, s)| Value::List(vec![Value::Int(a), Value::Int(s)]));
+        fields.push(field("rsvmap", Value::List(map.collect())));
+    }
+    fields.push(strings_field(&fdt.strings));
+    let mut tokens = fdt.tokens.iter().peekable();
+    let mut n_parts = 0usize;
+    let tree = fdt_body(&fdt, &mut tokens, b, &mut n_parts, true)?;
+    if tokens.next() != Some(&Token::End) || tokens.next().is_some() {
+        return None;
+    }
+    fields.push(field("tree", Value::List(tree)));
+    if !fdt.gaps.is_empty() {
+        let gaps = fdt
+            .gaps
+            .iter()
+            .map(|(at, g)| Value::List(vec![Value::Int(*at as u64), byte_list(g)]));
+        fields.push(field("gaps", Value::List(gaps.collect())));
+    }
+    b.blob(&mut fields, "trailer", &fdt.trailer);
+    Some(fields)
+}
+
+/// The strings block as a list of strings when it is a run of
+/// NUL-terminated UTF-8 strings, else as bytes.
+fn strings_field(block: &[u8]) -> Field {
+    if block.last() == Some(&0) {
+        let pieces: Option<Vec<Value>> = block[..block.len() - 1]
+            .split(|&c| c == 0)
+            .map(|s| std::str::from_utf8(s).ok().map(|s| Value::String(s.into())))
+            .collect();
+        if let Some(p) = pieces {
+            return field("strings", Value::List(p));
+        }
+    }
+    field("strings_bytes", byte_list(block))
+}
+
+/// The entries of one node body (or the top level, `top`) up to its
+/// `FDT_END_NODE` (or `FDT_END`), which is consumed for a node.
+fn fdt_body(
+    fdt: &crate::format::dtb::Fdt,
+    tokens: &mut std::iter::Peekable<std::slice::Iter<'_, crate::format::dtb::Token>>,
+    b: &mut Builder,
+    n_parts: &mut usize,
+    top: bool,
+) -> Option<Vec<Value>> {
+    use crate::format::dtb::{Fdt, Token};
+    let mut out = Vec::new();
+    loop {
+        match tokens.peek()? {
+            Token::End if top => return Some(out),
+            Token::End => return None,
+            Token::EndNode if top => return None,
+            Token::EndNode => {
+                tokens.next();
+                return Some(out);
+            }
+            Token::Nop => {
+                tokens.next();
+                out.push(Value::Block(vec![field("nop", Value::Int(1))]));
+            }
+            Token::BeginNode(name) => {
+                tokens.next();
+                let name = std::str::from_utf8(name).ok()?.to_string();
+                let body = fdt_body(fdt, tokens, b, n_parts, false)?;
+                out.push(Value::Block(vec![
+                    field("node", Value::String(name)),
+                    field("body", Value::List(body)),
+                ]));
+            }
+            Token::Prop { nameoff, value } => {
+                tokens.next();
+                let mut e = Vec::new();
+                let name = fdt
+                    .name_at(*nameoff)
+                    .and_then(|n| std::str::from_utf8(n).ok());
+                match name {
+                    Some(n) => {
+                        e.push(field("prop", Value::String(n.into())));
+                        if Fdt::first_offset_of(&fdt.strings, n.as_bytes()) != Some(*nameoff) {
+                            e.push(int("nameoff", *nameoff));
+                        }
+                    }
+                    None => e.push(int("nameoff", *nameoff)),
+                }
+                if value.len() > FDT_PART_VALUE {
+                    let part = format!("data_{n_parts}");
+                    *n_parts += 1;
+                    b.part(&part, 0, value);
+                    e.push(field("part", Value::String(part)));
+                } else if !value.is_empty() {
+                    e.push(prop_value(value));
+                }
+                out.push(Value::Block(e));
+            }
+        }
+    }
+}
+
+/// A property value as strings, 32-bit cells or bytes, whichever reads
+/// best.
+fn prop_value(value: &[u8]) -> Field {
+    let printable = |s: &[u8]| !s.is_empty() && s.iter().all(|c| (0x20..0x7F).contains(c));
+    if value.last() == Some(&0) && value[..value.len() - 1].split(|&c| c == 0).all(printable) {
+        let strs = value[..value.len() - 1]
+            .split(|&c| c == 0)
+            .map(|s| Value::String(String::from_utf8_lossy(s).into_owned()));
+        return field("str", Value::List(strs.collect()));
+    }
+    if value.len().is_multiple_of(4) {
+        let cells = value
+            .chunks(4)
+            .map(|c| Value::Int(u64::from(u32::from_be_bytes([c[0], c[1], c[2], c[3]]))));
+        return field("cells", Value::List(cells.collect()));
+    }
+    field("bytes", byte_list(value))
+}
+
+/// A fixed-size, NUL-padded name: a string when it is UTF-8 followed
+/// by NULs only, else its bytes.
+fn padded_name(name: &str, bytes: &[u8]) -> Field {
+    let n = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
+    match std::str::from_utf8(&bytes[..n]) {
+        Ok(s) if bytes[n..].iter().all(|&c| c == 0) => field(name, Value::String(s.into())),
+        _ => field(name, byte_list(bytes)),
+    }
+}
+
+fn uimage(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
+    use crate::format::uimage::{HEADER_LEN, UImage};
+    let img = UImage::parse(bytes)?;
+    let end = HEADER_LEN + img.size as usize;
+    let payload = &bytes[HEADER_LEN..end];
+    let mut fields = vec![
+        int("time", img.time),
+        int("load", img.load),
+        int("entry", img.entry),
+        int("os", img.os),
+        int("cpu", img.arch),
+        int("type", img.image_type),
+        int("comp", img.comp),
+        padded_name("name", &img.name),
+    ];
+    if img.hcrc != img.computed_hcrc() {
+        fields.push(int("hcrc", img.hcrc));
+    }
+    if img.dcrc != crate::format::gzip::crc32(payload) {
+        fields.push(int("dcrc", img.dcrc));
+    }
+    b.blob(&mut fields, "trailer", &bytes[end..]);
+    b.module_arch = img.arch_name();
+    // Only an uncompressed or gzipped payload is code at its load
+    // address.
+    let arch = if img.comp <= 1 { img.arch_name() } else { None };
+    b.part_of_arch("payload", u64::from(img.load), payload, arch);
     Some(fields)
 }

@@ -128,3 +128,32 @@ fn plain_text_is_not_a_container() {
     assert!(decompile_container(b"Some text\nthat isn't hex\n", None).is_none());
     assert!(decompile_container(b"@@@", None).is_none());
 }
+
+#[test]
+fn device_tree_decodes_nodes_and_properties() {
+    let ast = round_trip(&fixture("tiny.dtb"), "dtb", None);
+    let text = univdreams::ast::emit(&ast);
+    for want in [
+        "node: \"memory@80000000\"",
+        "str: [\"ud,test\", \"ud,generic\"]",
+        "cells: [0x80000000, 0x1000000]",
+        "bytes: [0x1, 0x2, 0x3]",
+        "nop: 0x1",
+        "rsvmap: [[0x80000000, 0x10000]]",
+        "totalsize:",
+    ] {
+        assert!(text.contains(want), "{want} missing:\n{text}");
+    }
+}
+
+/// uImage → gzip → ARM code: the CPU from the uImage header reaches
+/// the decompressed payload, at the image's load address.
+#[test]
+fn uimage_gzip_payload_disassembles() {
+    let ast = round_trip(&fixture("arm-loop.uimg"), "uimage", None);
+    let text = univdreams::ast::emit(&ast);
+    assert!(text.contains("arch: \"arm\""), "{text}");
+    assert!(text.contains("format: \"gzip\""), "{text}");
+    assert!(text.contains("@section(\"payload\", 0x80008000)"), "{text}");
+    assert!(text.contains("@asm(\"mov r0,#0x0\""), "{text}");
+}

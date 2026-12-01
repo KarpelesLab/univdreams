@@ -43,7 +43,8 @@ type Result<T, E = ContainerLowerError> = std::result::Result<T, E>;
 
 /// The `@module.format` values [`lower_any`] accepts.
 pub const FORMATS: &[&str] = &[
-    "elf", "pe", "ne", "macho", "wasm", "evm", "raw", "ihex", "srec", "titxt", "gzip",
+    "elf", "pe", "ne", "macho", "wasm", "evm", "raw", "ihex", "srec", "titxt", "gzip", "dtb",
+    "uimage",
 ];
 
 /// Lower `file` with the backend its `@module.format` names.
@@ -66,6 +67,8 @@ pub fn lower_any(file: &UdFile) -> Result<Vec<u8>> {
         "srec" => lower_srec(file),
         "titxt" => lower_titxt(file),
         "gzip" => lower_gzip(file),
+        "dtb" => lower_dtb(file),
+        "uimage" => lower_uimage(file),
         other => Err(ContainerLowerError::UnknownFormat(other.to_string())),
     }
 }
@@ -495,4 +498,191 @@ pub fn blob(b: &Fields, mem: &Memory, name: &str) -> Result<Vec<u8>> {
         return b.bytes(name);
     }
     Ok(mem.part(name).map(<[u8]>::to_vec).unwrap_or_default())
+}
+
+fn lower_dtb(file: &UdFile) -> Result<Vec<u8>> {
+    use crate::format::dtb::{Fdt, Header, Token};
+    let parts = lower_parts(file, "dtb")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "dtb")?;
+    let strings = if b.get("strings").is_some() {
+        let mut out = Vec::new();
+        for v in b.list("strings")? {
+            let Value::String(s) = v else {
+                return Err(b.error("`strings` should hold strings"));
+            };
+            out.extend_from_slice(s.as_bytes());
+            out.push(0);
+        }
+        out
+    } else {
+        b.bytes("strings_bytes")?
+    };
+    let mut tokens = Vec::new();
+    lower_fdt_body(&b, &mem, &strings, b.list("tree")?, &mut tokens)?;
+    tokens.push(Token::End);
+    let mut rsvmap = Vec::new();
+    if b.get("rsvmap").is_some() {
+        for v in b.list("rsvmap")? {
+            match v {
+                Value::List(p) => match p.as_slice() {
+                    [Value::Int(a), Value::Int(s)] => rsvmap.push((*a, *s)),
+                    _ => return Err(b.error("`rsvmap` entries are [address, size]")),
+                },
+                _ => return Err(b.error("`rsvmap` entries are [address, size]")),
+            }
+        }
+    }
+    let mut gaps = Vec::new();
+    if b.get("gaps").is_some() {
+        for v in b.list("gaps")? {
+            let gap = match v {
+                Value::List(p) => match p.as_slice() {
+                    [Value::Int(at), Value::List(bytes)] => bytes
+                        .iter()
+                        .map(|x| match x {
+                            Value::Int(n) => u8::try_from(*n).ok(),
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<u8>>>()
+                        .map(|g| (*at as usize, g)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            gaps.push(gap.ok_or_else(|| b.error("`gaps` entries are [offset, [bytes]]"))?);
+        }
+    }
+    let mut fdt = Fdt {
+        header: Header {
+            version: b.int_as("version")?,
+            last_comp_version: b.int_as("last_comp_version")?,
+            boot_cpuid_phys: b
+                .opt_int("boot_cpuid_phys")?
+                .map_or(Ok(0), |_| b.int_as("boot_cpuid_phys"))?,
+            ..Header::default()
+        },
+        rsvmap,
+        tokens,
+        strings,
+        gaps,
+        trailer: blob(&b, &mem, "trailer")?,
+    };
+    let mut h = fdt.canonical_layout();
+    for (name, slot) in [
+        ("totalsize", &mut h.totalsize),
+        ("off_mem_rsvmap", &mut h.off_mem_rsvmap),
+        ("off_dt_struct", &mut h.off_dt_struct),
+        ("off_dt_strings", &mut h.off_dt_strings),
+        ("size_dt_strings", &mut h.size_dt_strings),
+        ("size_dt_struct", &mut h.size_dt_struct),
+    ] {
+        if b.get(name).is_some() {
+            *slot = b.int_as(name)?;
+        }
+    }
+    fdt.header = h;
+    Ok(fdt.write_to_vec())
+}
+
+/// Append the tokens of node-body entries `entries`.
+fn lower_fdt_body(
+    b: &Fields,
+    mem: &Memory,
+    strings: &[u8],
+    entries: &[Value],
+    out: &mut Vec<crate::format::dtb::Token>,
+) -> Result<()> {
+    use crate::format::dtb::{Fdt, Token};
+    for v in entries {
+        let e = b.entry(v)?;
+        if e.get("nop").is_some() {
+            out.push(Token::Nop);
+        } else if e.get("node").is_some() {
+            out.push(Token::BeginNode(e.str("node")?.as_bytes().to_vec()));
+            lower_fdt_body(b, mem, strings, e.list("body")?, out)?;
+            out.push(Token::EndNode);
+        } else {
+            let nameoff = if e.get("nameoff").is_some() {
+                e.int_as("nameoff")?
+            } else {
+                let name = e.str("prop")?;
+                Fdt::first_offset_of(strings, name.as_bytes())
+                    .ok_or_else(|| e.error(format!("`{name}` isn't in the strings block")))?
+            };
+            let value = if e.get("str").is_some() {
+                let mut out = Vec::new();
+                for s in e.list("str")? {
+                    let Value::String(s) = s else {
+                        return Err(e.error("`str` should hold strings"));
+                    };
+                    out.extend_from_slice(s.as_bytes());
+                    out.push(0);
+                }
+                out
+            } else if e.get("cells").is_some() {
+                let mut out = Vec::new();
+                for c in e.list("cells")? {
+                    let n = match c {
+                        Value::Int(n) => u32::try_from(*n).ok(),
+                        _ => None,
+                    };
+                    let n = n.ok_or_else(|| e.error("`cells` should hold 32-bit values"))?;
+                    out.extend_from_slice(&n.to_be_bytes());
+                }
+                out
+            } else if e.get("part").is_some() {
+                let name = e.str("part")?;
+                mem.part(name)
+                    .ok_or_else(|| e.error(format!("no part `{name}`")))?
+                    .to_vec()
+            } else {
+                e.bytes("bytes")?
+            };
+            out.push(Token::Prop { nameoff, value });
+        }
+    }
+    Ok(())
+}
+
+fn lower_uimage(file: &UdFile) -> Result<Vec<u8>> {
+    use crate::format::uimage::UImage;
+    let parts = lower_parts(file, "uimage")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "uimage")?;
+    let payload = mem
+        .part("payload")
+        .ok_or_else(|| b.error("no `payload` section"))?;
+    let mut name = [0u8; 32];
+    let given = b
+        .text_or_bytes("name")?
+        .ok_or_else(|| b.error("missing field `name`"))?;
+    if given.len() > 32 {
+        return Err(b.error("`name` is longer than 32 bytes"));
+    }
+    name[..given.len()].copy_from_slice(&given);
+    let mut img = UImage {
+        hcrc: 0,
+        time: b.int_as("time")?,
+        size: u32::try_from(payload.len()).map_err(|_| b.error("payload over 4 GiB"))?,
+        load: b.int_as("load")?,
+        entry: b.int_as("entry")?,
+        dcrc: match b.opt_int("dcrc")? {
+            Some(_) => b.int_as("dcrc")?,
+            None => crate::format::gzip::crc32(payload),
+        },
+        os: b.int_as("os")?,
+        arch: b.int_as("cpu")?,
+        image_type: b.int_as("type")?,
+        comp: b.int_as("comp")?,
+        name,
+    };
+    img.hcrc = match b.opt_int("hcrc")? {
+        Some(_) => b.int_as("hcrc")?,
+        None => img.computed_hcrc(),
+    };
+    let mut out = img.header().to_vec();
+    out.extend_from_slice(payload);
+    out.extend_from_slice(&blob(&b, &mem, "trailer")?);
+    Ok(out)
 }
