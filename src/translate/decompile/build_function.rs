@@ -311,6 +311,15 @@ pub fn build_function(
     // compiler-profile choices the parser needs to predict the
     // same bytes at lower time.
     let defaults_apply = true;
+    // Lowering regenerates a dropped side only when the body doesn't
+    // then start (end) with a prologue (epilogue) of its own: a second
+    // one right behind the first, as in `ret; ret`, keeps both.
+    let pro_matches = pro_matches && !matches!(body.get(1), Some(Stmt::Prologue { .. }));
+    let epi_matches = epi_matches
+        && !matches!(
+            body.len().checked_sub(2).and_then(|i| body.get(i)),
+            Some(Stmt::Epilogue { .. })
+        );
     if defaults_apply && pro_matches {
         body.remove(0);
         pro_dropped = true;

@@ -133,3 +133,13 @@ fn switch_dispatch_the_encoder_wouldnt_give_back_stays_asm() {
         assert_eq!(lowered, bytes, "{text}");
     }
 }
+
+#[test]
+fn a_ret_right_after_another_isnt_left_to_regenerate() {
+    // The last `ret` matched the default epilogue and was dropped
+    // for the compiler to regenerate, but the body then ended in the
+    // `ret` before it, and lowering regenerates only after a body
+    // that doesn't end in one.
+    assert_round_trips(Bitness::Bits32, &[0x77, 0x01, 0xc3, 0xc3], 0x1000);
+    assert_round_trips(Bitness::Bits32, &[0x77, 0x02, 0xc3, 0xc3, 0xc3], 0x1000);
+}
