@@ -1,0 +1,5 @@
+# SLEIGH specification for Synopsys ARC ARCompact (ARC600, ARC700).
+#
+# Written for univdreams (not part of Ghidra): see ARC.sinc.
+
+@include "ARC.sinc"

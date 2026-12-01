@@ -1,0 +1,7 @@
+# SLEIGH specification for Synopsys ARC ARCv2 (ARC EM, ARC HS).
+#
+# Written for univdreams (not part of Ghidra): see ARC.sinc.
+
+@define ARCV2 ""
+
+@include "ARC.sinc"

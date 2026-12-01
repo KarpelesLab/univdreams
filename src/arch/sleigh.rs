@@ -544,6 +544,38 @@ mod tests {
     }
 
     #[test]
+    fn arc_decodes() {
+        // 32-bit instructions are two little-endian halfwords, high one
+        // first; a source register 62 is a long immediate after them.
+        // mov r1,pcl ; nop_s ; add r16,r13,0x803c30 ;
+        // ld_s r1,[r15,0x5c] ; bl.d (s25) ; j_s [blink]
+        let code = [
+            0x0a, 0x21, 0xc0, 0x0f, 0xe0, 0x78, 0x00, 0x25, 0x90, 0x1f, 0x80, 0x00, 0x30, 0x3c,
+            0x37, 0x87, 0x7e, 0x09, 0xe0, 0x08, 0xe0, 0x7e,
+        ];
+        for id in ["ARC:LE:32:ARCompact", "ARC:LE:32:ARCv2"] {
+            let got = listing(id, &code, 0);
+            let lens: Vec<usize> = got.iter().map(|(n, _)| *n).collect();
+            assert_eq!(lens, [4, 2, 8, 2, 4, 2], "{id}: {got:?}");
+            assert_eq!(got[2].1, "add r16,r13,0x803c30", "{id}");
+            assert_eq!(got[5].1, "j_s [blink]", "{id}");
+        }
+        // Majors 0x08-0x0B are 32-bit in ARCompact, 16-bit in ARCv2:
+        // mov_s r8,r0 (ARCv2), with h = 30 a long immediate.
+        let v2 = language("ARC:LE:32:ARCv2").unwrap();
+        let mut d = v2.disassembler();
+        assert_eq!(d.decode(&[0x08, 0x40], 0), Some((2, "mov_s r8,r0".into())));
+        let (len, text) = d.decode(&[0xc3, 0x40, 0x34, 0x12, 0x78, 0x56], 0).unwrap();
+        assert_eq!((len, text.as_str()), (6, "mov_s r0,0x12345678"));
+        let compact = language("ARC:LE:32:ARCompact").unwrap();
+        let (len, _) = compact
+            .disassembler()
+            .decode(&[0x08, 0x40, 0, 0], 0)
+            .unwrap();
+        assert_eq!(len, 4);
+    }
+
+    #[test]
     fn deprecated_languages_find_their_specs() {
         language("RISCV:LE:64:RV64I").expect("compile");
     }

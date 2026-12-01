@@ -54,6 +54,10 @@ pub fn elf_language(machine: u16, is_64: bool, big_endian: bool) -> Option<&'sta
         (167, _) => e("NDS32:BE:32:default", "NDS32:LE:32:default"),
         (185, _) => "avr32:BE:32:default",
         (166, _) => C166,
+        // EM_ARC (ARCtangent-A5, read as ARCompact), EM_ARC_COMPACT,
+        // EM_ARC_COMPACT2.
+        (45 | 93, false) if !big_endian => "ARC:LE:32:ARCompact",
+        (195, false) if !big_endian => "ARC:LE:32:ARCv2",
         // EM_M32R, and EM_CYGNUS_M32R from before it was assigned.
         (88 | 0x9041, _) if big_endian => "M32R:BE:32:default",
         (220, _) => "z80:LE:16:default",
@@ -141,6 +145,8 @@ pub fn named_language(arch: &str) -> Option<&str> {
         "s390x" | "zarch" | "systemz" => "s390:BE:64:default",
         "c166" | "c167" | "st10" | "xc16x" | "xe16x" => C166,
         "m32r" | "m32rx" | "m32r2" => "M32R:BE:32:default",
+        "arc" | "arc_compact" | "arcompact" | "arc600" | "arc700" => "ARC:LE:32:ARCompact",
+        "arc_compact2" | "arcv2" | "arcem" | "archs" => "ARC:LE:32:ARCv2",
         _ => return None,
     })
 }
@@ -389,6 +395,9 @@ mod tests {
         assert_eq!(named_language("st10"), Some(C166));
         assert_eq!(elf_language(88, false, true), Some("M32R:BE:32:default"));
         assert_eq!(elf_language(88, false, false), None);
+        assert_eq!(elf_language(93, false, false), Some("ARC:LE:32:ARCompact"));
+        assert_eq!(elf_language(195, false, false), Some("ARC:LE:32:ARCv2"));
+        assert_eq!(named_language("arc_compact2"), Some("ARC:LE:32:ARCv2"));
     }
 
     #[cfg(feature = "sleigh")]
