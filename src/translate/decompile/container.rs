@@ -69,6 +69,7 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
         || bytes.starts_with(crate::format::ar::MAGIC)
         || bytes.starts_with(&crate::format::trx::MAGIC)
         || bytes.starts_with(&crate::format::xz::MAGIC)
+        || firmware::bzip2_header(bytes)
         || bytes.starts_with(&crate::format::android::MAGIC)
         || crate::format::dfu::Suffix::parse(bytes).is_some()
         || crate::format::uf2::Block::parse(bytes).is_some()
@@ -203,6 +204,7 @@ const FORMATS: &[(&str, ParseFn)] = &[
     ("trx", firmware::trx),
     ("android_boot", firmware::android_boot),
     ("xz", firmware::xz),
+    ("bzip2", firmware::bzip2),
     ("dfu", firmware::dfu),
     ("uf2", firmware::uf2),
     ("tar", archive::tar),

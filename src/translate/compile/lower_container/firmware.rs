@@ -287,3 +287,24 @@ pub(super) fn lower_xz(file: &UdFile) -> Result<Vec<u8>> {
     }
     Ok(stream.to_vec())
 }
+
+pub(super) fn lower_bzip2(file: &UdFile) -> Result<Vec<u8>> {
+    use crate::format::bzip2;
+    let parts = lower_parts(file, "bzip2")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "bzip2")?;
+    let payload = mem
+        .part("payload")
+        .ok_or_else(|| b.error("no `payload` section"))?;
+    // The kept stream while it still decodes to the payload, else the
+    // payload compressed afresh at `level`.
+    let kept = mem
+        .part("stream")
+        .filter(|s| bzip2::decompress(s).is_some_and(|(out, n)| out == payload && n == s.len()));
+    let mut out = match kept {
+        Some(s) => s.to_vec(),
+        None => bzip2::compress(payload, b.int_as("level")?),
+    };
+    out.extend(blob(&b, &mem, "trailer")?);
+    Ok(out)
+}

@@ -226,6 +226,10 @@ pub(super) fn android_boot(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> 
     Some(fields)
 }
 
+/// Payloads of xz and bzip2 streams larger than this are shown as
+/// bytes.
+const MAX_VIEW: usize = 4 << 20;
+
 pub(super) fn xz(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     use crate::format::xz::XzFile;
     let f = XzFile::parse(bytes)?;
@@ -234,8 +238,45 @@ pub(super) fn xz(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     }
     let payload = f.decode()?;
     // No ported encoder re-makes xz streams: the stream is kept, its
-    // payload shown.
+    // payload shown — as bytes when large: it can't be edited, and
+    // decompiling (and printing) a large one costs more than it shows.
     b.raw_part("stream", bytes);
-    b.part("payload", b.load_addr, &payload);
+    if payload.len() > MAX_VIEW {
+        b.raw_part("payload", &payload);
+    } else {
+        b.part("payload", b.load_addr, &payload);
+    }
     Some(vec![field("stream", Value::String("stream".into()))])
+}
+
+/// Whether `bytes` start like a bzip2 stream: `BZh`, a level digit and
+/// a block (or end-of-stream) magic.
+pub(super) fn bzip2_header(bytes: &[u8]) -> bool {
+    bytes.len() >= 10
+        && bytes.starts_with(b"BZh")
+        && (b'1'..=b'9').contains(&bytes[3])
+        && (bytes[4..10] == [0x31, 0x41, 0x59, 0x26, 0x53, 0x59]
+            || bytes[4..10] == [0x17, 0x72, 0x45, 0x38, 0x50, 0x90])
+}
+
+pub(super) fn bzip2(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
+    use crate::format::bzip2;
+    if !bzip2_header(bytes) {
+        return None;
+    }
+    let (payload, used) = bzip2::decompress(bytes)?;
+    let stream = &bytes[..used];
+    let level = bytes[3] - b'0';
+    let mut fields = vec![int("level", level)];
+    if bzip2::compress(&payload, level) != stream {
+        b.raw_part("stream", stream);
+        fields.push(field("stream", Value::String("stream".into())));
+    }
+    b.blob(&mut fields, "trailer", &bytes[used..]);
+    if payload.len() > MAX_VIEW {
+        b.raw_part("payload", &payload);
+    } else {
+        b.part("payload", b.load_addr, &payload);
+    }
+    Some(fields)
 }
