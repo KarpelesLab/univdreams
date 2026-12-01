@@ -121,10 +121,14 @@ fn build_with(
     let mut semantics = semantics::resolve(&mut scope, semantics)?;
     semantics.temporaries = scope.temporaries.clone();
 
-    // univdreams: the field exported as an address, if any.
+    // univdreams: the field exported as an address, if any: a constant,
+    // not a register a field names (`@R0`, `[r0]`), which Ghidra doesn't
+    // fix into an address either.
     let address = match (semantics.export, semantics.export_addr_size) {
         (Some(Export::RamRef(value, _)), Some(size)) if value.offset == 0 => match value.local {
-            Local::Field(field) => u8::try_from(size).ok().map(|size| (field, size)),
+            Local::Field(field) if scope.fields[field as usize].attached.is_none() => {
+                u8::try_from(size).ok().map(|size| (field, size))
+            }
             _ => None,
         },
         _ => None,

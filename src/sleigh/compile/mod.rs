@@ -702,15 +702,20 @@ fn exported_address_shows_unsigned() {
     define token t1(8) op=(0,7);
     define token t2(8) simm=(0,7) signed;
     define token t3(32) abs=(0,31);
+    define token t4(8) ri=(0,7);
+    define register offset=0 size=4 [ r0 r1 ];
+    attach variables [ ri ] [ r0 r1 ];
 
     rel: addr is simm [ addr = inst_start + simm; ] { export *:4 addr; }
     num: addr is simm [ addr = inst_start + simm; ] { export *[const]:4 addr; }
     ab: abs".l" is abs { export *:4 abs; }
+    ind: "@"ri is ri { export *:4 ri; }
 
     :b rel is op=1; rel unimpl
     :n num is op=2; num unimpl
     :s simm is op=3; simm unimpl
     :j ab is op=4; ab unimpl
+    :i ind is op=5; ind unimpl
     "#;
     let text = |bytes: &[u8]| decode_disasm(spec, bytes).map(|x| x.1);
     assert_eq!(text(&[0x01, 0xfe]), Some("b 0xfffffffe".into()));
@@ -720,4 +725,6 @@ fn exported_address_shows_unsigned() {
         text(&[0x04, 0x00, 0x10, 0x00, 0x80]),
         Some("j 0x80001000.l".into())
     );
+    // A register pointer stays a register (Ghidra fixes constants only).
+    assert_eq!(text(&[0x05, 0x01]), Some("i @r1".into()));
 }
