@@ -149,8 +149,7 @@ fn failing_functions(ast: &UdFile, bytes: &[u8]) -> HashSet<u64> {
             .cloned()
             .collect(),
     };
-    let mut out = HashSet::new();
-    for (start, end, f) in function_ranges(ast) {
+    let fails = |&(start, end, f): &(u64, u64, &crate::ast::FnDecl)| -> bool {
         let one = UdFile {
             module: Module {
                 fields: module
@@ -174,12 +173,26 @@ fn failing_functions(ast: &UdFile, bytes: &[u8]) -> HashSet<u64> {
             let hi = lo.checked_add(len)?;
             (hi as u64 <= end).then(|| bytes.get(lo..hi))?
         });
-        if lowered.is_none() || original.is_none() || lowered.as_deref() != original {
-            out.insert(start);
-        }
-    }
-    out
+        lowered.is_none() || original.is_none() || lowered.as_deref() != original
+    };
+    // Each is checked on its own: side by side when there are many.
+    let ranges = function_ranges(ast);
+    let failed = if ranges.len() >= PARALLEL_FUNCTIONS {
+        crate::common::par_map(&ranges, fails)
+    } else {
+        ranges.iter().map(fails).collect()
+    };
+    ranges
+        .iter()
+        .zip(failed)
+        .filter(|(_, failed)| *failed)
+        .map(|((start, _, _), _)| *start)
+        .collect()
 }
+
+/// A PE with at least this many functions has them checked on several
+/// threads.
+const PARALLEL_FUNCTIONS: usize = 256;
 
 /// Compile the whole of `ast` back: `Ok` if it gives `bytes`, else the
 /// functions at fault (those holding differing bytes, or the one before
@@ -866,6 +879,10 @@ fn export_function_name(export: &PeExport) -> String {
 /// comment followed by an `@raw` covering its bytes; pre/inter/post-
 /// function gaps (alignment, unknown content) get their own `@raw`
 /// blocks so the byte coverage stays exhaustive.
+/// A code section at least this large has its functions lifted on
+/// several threads.
+const PARALLEL_SECTION: usize = 1 << 20;
+
 fn emit_section_with_function_split(
     pe: &PeFile,
     sec_idx: usize,
@@ -898,33 +915,43 @@ fn emit_section_with_function_split(
         _ => None,
     };
     let name_at = pe_name_at(pe);
-    for (i, f) in funcs.iter().enumerate() {
-        let off = f.section_offset.min(section_size);
-        let next_off = funcs
-            .get(i + 1)
-            .map_or(section_size, |n| n.section_offset.min(section_size));
-        if next_off <= off {
-            continue; // zero-size or stacked symbols
-        }
-        let lo = start + off as usize;
-        let hi = start + next_off as usize;
-        let func_bytes = &bytes[lo..hi];
-
-        // Try to lift the function body. Returns the fn item plus
-        // an optional trailing `@raw` covering bytes the decoder
-        // couldn't reach (jump tables, padding, data-in-code).
-        // Falls back to a per-function `@raw` block on hard
-        // failures (zero decoded bytes, unsupported machine type,
-        // CFG construction failure).
+    // Each function's `(record, offset in the section, file range)`.
+    let ranges: Vec<(&PeFunctionRecord, u32, usize, usize)> = funcs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            let off = f.section_offset.min(section_size);
+            let next_off = funcs
+                .get(i + 1)
+                .map_or(section_size, |n| n.section_offset.min(section_size));
+            // Zero-size or stacked symbols have no range.
+            (next_off > off).then(|| (f, off, start + off as usize, start + next_off as usize))
+        })
+        .collect();
+    // Try to lift each function body: the fn item plus an optional
+    // trailing `@raw` covering bytes the decoder couldn't reach (jump
+    // tables, padding, data-in-code); `None` on hard failures (zero
+    // decoded bytes, unsupported machine type, CFG construction
+    // failure), which keep the function as bytes.
+    let lift = |&(f, _, lo, hi): &(&PeFunctionRecord, u32, usize, usize)| {
         let kept = match keep {
             Keep::None => false,
             Keep::These(at) => at.contains(&(lo as u64)),
             Keep::All => true,
         };
-        if let Some(bn) = bitness.filter(|_| !kept)
-            && let Some(emitted) =
-                lift_pe_function(pe, &f.name, lo as u64, f.rva, bn, func_bytes, &name_at)
-        {
+        let bn = bitness.filter(|_| !kept)?;
+        lift_pe_function(pe, &f.name, lo as u64, f.rva, bn, &bytes[lo..hi], &name_at)
+    };
+    // Functions are lifted on their own, so a large code section's are
+    // lifted side by side.
+    let lifted: Vec<Option<Vec<Item>>> = if end - start >= PARALLEL_SECTION {
+        crate::common::par_map(&ranges, lift)
+    } else {
+        ranges.iter().map(lift).collect()
+    };
+    for (&(f, off, lo, hi), emitted) in ranges.iter().zip(lifted) {
+        let func_bytes = &bytes[lo..hi];
+        if let Some(emitted) = emitted {
             items.extend(emitted);
             continue;
         }

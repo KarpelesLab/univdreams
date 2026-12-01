@@ -89,6 +89,51 @@ pub fn assert_bytes_equal(input: &[u8], output: &[u8]) -> Result<()> {
     })
 }
 
+/// At most this many threads for one [`par_map`].
+const PAR_MAX_THREADS: usize = 8;
+
+/// `items.iter().map(f).collect()`, on up to [`PAR_MAX_THREADS`]
+/// threads when the platform has them (the results are in `items`'
+/// order either way). Items are handed out one at a time, so a few
+/// slow ones don't hold up the rest.
+pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(PAR_MAX_THREADS)
+        .min(items.len());
+    if threads <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<Option<R>>> = Mutex::new((0..items.len()).map(|_| None).collect());
+    let work = || {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(i) else {
+                break;
+            };
+            let r = f(item);
+            done.lock().expect("not poisoned")[i] = Some(r);
+        }
+    };
+    std::thread::scope(|scope| {
+        // Where threads can't be made, this one does all the work.
+        for _ in 1..threads {
+            let _ = std::thread::Builder::new()
+                .stack_size(64 << 20)
+                .spawn_scoped(scope, work);
+        }
+        work();
+    });
+    done.into_inner()
+        .expect("not poisoned")
+        .into_iter()
+        .map(|r| r.expect("every item mapped"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
