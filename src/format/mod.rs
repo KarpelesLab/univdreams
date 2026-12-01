@@ -21,6 +21,8 @@
 //!   legacy images), [`mbn`] (Qualcomm MBN).
 //! * [`tiano`] — EFI 1.1 and Tiano compression (UEFI compression
 //!   sections), matching EDK2's compressors byte for byte.
+//! * [`lzma`] — LZMA ".lzma alone" streams: decoding, an encoder
+//!   matching EDK2's `LzmaCompress`, and the x86 BCJ filter.
 //!
 //! These were four separate crates (`ud-format-elf`,
 //! `-pe`, `-macho`, `-raw`); they were merged because they
@@ -34,6 +36,7 @@ pub mod elf;
 pub mod evm;
 pub mod gzip;
 pub mod ihex;
+pub mod lzma;
 pub mod macho;
 pub mod mbn;
 pub mod ne;
