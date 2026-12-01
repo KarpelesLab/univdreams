@@ -478,19 +478,28 @@ fn lower_gzip(file: &UdFile) -> Result<Vec<u8>> {
         comment: b.text_or_bytes("comment")?,
         hcrc: b.opt_int("hcrc")?.map(|_| b.int_as("hcrc")).transpose()?,
     };
-    // The original deflate stream, kept as bytes, is used while it
-    // still inflates to the payload; an edited payload is stored
-    // uncompressed instead, with its CRC and size recomputed.
-    let pinned = mem
-        .part("deflate")
-        .filter(|s| gzip::inflate(s).is_some_and(|(out, used)| out == payload && used == s.len()));
-    let (stream, crc, isize) = match pinned {
-        Some(s) => (s.to_vec(), b.int_as("crc32")?, b.int_as("isize")?),
-        None => (
-            gzip::deflate_stored(payload),
-            gzip::crc32(payload),
-            payload.len() as u32,
-        ),
+    // The named compressor; else the original deflate stream, kept as
+    // bytes, while it still inflates to the payload; else (an edited
+    // payload) stored blocks.
+    let stream = if b.get("deflate").is_some() {
+        gzip::Deflater::from_name(b.str("deflate")?, b.int_as("level")?)
+            .ok_or_else(|| b.error("`deflate` is \"zlib\" or \"gzip\", `level` 1 to 9"))?
+            .deflate(payload)
+    } else {
+        match mem.part("deflate") {
+            Some(s) if gzip::inflate(s).is_some_and(|(o, n)| o == payload && n == s.len()) => {
+                s.to_vec()
+            }
+            _ => gzip::deflate_stored(payload),
+        }
+    };
+    let crc = match b.opt_int("crc32")? {
+        Some(_) => b.int_as("crc32")?,
+        None => gzip::crc32(payload),
+    };
+    let isize = match b.opt_int("isize")? {
+        Some(_) => b.int_as("isize")?,
+        None => payload.len() as u32,
     };
     let gz = gzip::GzipFile {
         header_len: 0,

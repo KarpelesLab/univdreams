@@ -682,11 +682,26 @@ fn gzip(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     if let Some(c) = h.hcrc {
         fields.push(int("hcrc", c));
     }
-    fields.push(int("crc32", g.crc32));
-    fields.push(int("isize", g.isize));
+    // CRC and size only when they aren't the payload's.
+    if g.crc32 != crate::format::gzip::crc32(&g.payload) {
+        fields.push(int("crc32", g.crc32));
+    }
+    if g.isize != g.payload.len() as u32 {
+        fields.push(int("isize", g.isize));
+    }
+    // The compressor that reproduces the stream, or the stream as it
+    // is.
+    let deflater = crate::format::gzip::Deflater::find(&g.payload, &g.stream, h.xfl);
+    if let Some(d) = deflater {
+        let (name, level) = d.name();
+        fields.push(field("deflate", Value::String(name.into())));
+        fields.push(int("level", level));
+    }
     b.blob(&mut fields, "trailer", &g.trailer);
     b.part("payload", b.load_addr, &g.payload);
-    b.raw_part("deflate", &g.stream);
+    if deflater.is_none() {
+        b.raw_part("deflate", &g.stream);
+    }
     Some(fields)
 }
 

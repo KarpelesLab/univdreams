@@ -73,6 +73,9 @@ fn gzip_payload_is_decompiled_as_elf() {
     let ast = round_trip(&fixture("hello-gcc13-O0.gz"), "gzip", None);
     let text = univdreams::ast::emit(&ast);
     assert!(text.contains("name: \"hello-gcc13-O0\""), "{text}");
+    // `gzip -9` made it: re-deflated, no stream kept.
+    assert!(text.contains("deflate: \"gzip\""), "{text}");
+    assert!(!text.contains("@section(\"deflate\""), "{text}");
     // The payload part is the ELF, decompiled as such.
     let Some(Value::Block(build)) = ast
         .module

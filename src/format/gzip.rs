@@ -192,6 +192,69 @@ pub fn crc32(bytes: &[u8]) -> u32 {
         .fold(!0u32, |c, b| table[usize::from((c as u8) ^ b)] ^ (c >> 8))
 }
 
+/// A compressor whose output can be reproduced exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deflater {
+    /// zlib's `deflate` at this level (default memory level and
+    /// window), as `gzip`-wrapping libraries and `zlib.compress` use.
+    Zlib(u8),
+    /// GNU gzip's own deflate (`gzip -<level>`).
+    Gnu(u8),
+}
+
+impl Deflater {
+    /// Compress `payload`.
+    #[must_use]
+    pub fn deflate(self, payload: &[u8]) -> Vec<u8> {
+        match self {
+            Self::Zlib(level) => super::deflate::deflate_zlib(payload, level, 8, 15),
+            Self::Gnu(level) => super::deflate::deflate_gnu_gzip(payload, level),
+        }
+    }
+
+    /// The name used in `.ud` source and the level.
+    #[must_use]
+    pub fn name(self) -> (&'static str, u8) {
+        match self {
+            Self::Zlib(l) => ("zlib", l),
+            Self::Gnu(l) => ("gzip", l),
+        }
+    }
+
+    /// Parse [`Deflater::name`].
+    #[must_use]
+    pub fn from_name(name: &str, level: u8) -> Option<Self> {
+        if !(1..=9).contains(&level) {
+            return None;
+        }
+        match name {
+            "zlib" => Some(Self::Zlib(level)),
+            "gzip" => Some(Self::Gnu(level)),
+            _ => None,
+        }
+    }
+
+    /// The compressor that turns `payload` into exactly `stream`, if
+    /// one does. The level `xfl` suggests is tried first; every other
+    /// level only for payloads up to 4 MiB.
+    #[must_use]
+    pub fn find(payload: &[u8], stream: &[u8], xfl: u8) -> Option<Self> {
+        let first = match xfl {
+            2 => 9,
+            4 => 1,
+            _ => 6,
+        };
+        let mut levels = vec![first];
+        if payload.len() <= 4 << 20 {
+            levels.extend((1..=9).filter(|l| *l != first));
+        }
+        levels
+            .into_iter()
+            .flat_map(|l| [Self::Gnu(l), Self::Zlib(l)])
+            .find(|d| d.deflate(payload) == stream)
+    }
+}
+
 /// `payload` as a deflate stream of stored (uncompressed) blocks.
 #[must_use]
 pub fn deflate_stored(payload: &[u8]) -> Vec<u8> {
