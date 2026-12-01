@@ -209,6 +209,7 @@ Driven by a corpus of a few thousand firmware blobs (raw images and ELF, for ARM
   - [x] ARM/Thumb interworking: `$a`/`$t`/`$d` mapping symbols (or Thumb function symbols, or an odd entry point) switch between ARM, Thumb and literal-pool data.
   - [x] ELF without section headers: executable `PT_LOAD` bytes become `@section` blocks that padding entries name (`{ offset, section: "segment2@0x1000" }`), disassembled.
   - [x] CPUs Ghidra has no spec for: DEC Alpha (Apache-2.0 spec from kkaempf/ghidra-alpha; ELF `e_machine` 41 and 0x9026, PE 0x184/0x284) and IBM S/390 / z/Architecture (a disassembly-only spec generated from LLVM's SystemZ tables by `scripts/gen-s390-sleigh.py`: 2341 instructions, unknown opcodes keep the length their top bits give; ELF 22, 31- or 64-bit by class). Corpus sample (1 in 20): Alpha 192, S/390 255, z/Arch 172 ELF all identical with code as `@asm` (were `@raw`); mnemonics agree with binutils objdump except aliases (`BIS`/`or`).
+  - [x] IA-64 (Itanium): a hand-written bundle decoder (`src/arch/ia64.rs`, from the Itanium SDM vol. 3 encodings), one `@asm("{ .mii a; b ;; c }")` per 16-byte bundle with objdump's syntax and pseudo-ops; ELF 50, PE 0x200, `--arch ia64`. Corpus sample: 238 ELF identical, 3.1M bundles, and on 40 files every one of 1.8M slots reads exactly as binutils objdump (random bundles: 97%, the rest reserved encodings and Itanium 9500 additions).
   - [ ] Function boundaries; memory use on very large images.
 
 ## Beyond v1

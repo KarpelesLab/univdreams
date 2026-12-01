@@ -8,13 +8,14 @@
 //! Code is split into `code_<addr>` blocks of at most 512
 //! instructions, since nothing yet says where functions start.
 
-use crate::ast::Item;
-#[cfg(feature = "sleigh")]
-use crate::ast::{FnDecl, Stmt};
+use crate::ast::{FnDecl, Item, Stmt};
 
 /// Instructions per emitted block.
-#[cfg(feature = "sleigh")]
 const BLOCK: usize = 512;
+
+/// The language id of IA-64 (Itanium), which a hand-written bundle
+/// decoder ([`crate::arch::ia64`]) reads, not SLEIGH.
+pub const IA64: &str = "IA-64:LE:64:bundles";
 
 /// The SLEIGH language for an ELF file's `e_machine`, class and byte
 /// order, if one is embedded and compiles.
@@ -25,6 +26,7 @@ pub fn elf_language(machine: u16, is_64: bool, big_endian: bool) -> Option<&'sta
         (2 | 18, _) => "sparc:BE:32:default",
         // EM_ALPHA: the official 41 and the 0x9026 every toolchain uses.
         (41 | 0x9026, _) => "21264:LE:64:unix",
+        (50, _) => IA64,
         (22, false) => "s390:BE:32:default",
         (22, true) => "s390:BE:64:default",
         (15, false) => "pa-risc:BE:32:default",
@@ -127,6 +129,7 @@ pub fn named_language(arch: &str) -> Option<&str> {
         "hcs12x" => "HCS-12X:BE:24:default",
         "6805" => "6805:BE:16:default",
         "alpha" | "axp" | "alpha64" => "21264:LE:64:unix",
+        "ia64" | "ia-64" | "itanium" => IA64,
         "s390" | "s390_31" => "s390:BE:32:default",
         "s390x" | "zarch" | "systemz" => "s390:BE:64:default",
         _ => return None,
@@ -179,6 +182,9 @@ pub fn code_items_with(
     bytes: &[u8],
     modes: &[(u64, Mode)],
 ) -> Option<Vec<Item>> {
+    if language == IA64 {
+        return Some(bundles(addr, bytes));
+    }
     #[cfg(feature = "sleigh")]
     {
         let lang = crate::arch::sleigh::language(language).ok()?;
@@ -308,7 +314,38 @@ fn flush_partial(packet: &mut Vec<(String, Vec<u8>)>, body: &mut Vec<Stmt>) {
     body.extend(packet.drain(..).map(|(t, b)| Stmt::asm(t, b)));
 }
 
-#[cfg(feature = "sleigh")]
+/// IA-64 code: one `@asm` per 16-byte bundle. Bytes before the first
+/// bundle boundary, and bundles of a reserved template, stay `.byte`.
+fn bundles(addr: u64, bytes: &[u8]) -> Vec<Item> {
+    let bytes_stmt = |chunk: &[u8]| {
+        let text: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
+        Stmt::asm(format!(".byte {}", text.join(", ")), chunk.to_vec())
+    };
+    let mut items = Vec::new();
+    let mut body = Vec::new();
+    let mut start = addr;
+    let mut off = 0usize;
+    while off < bytes.len() {
+        let at = addr.wrapping_add(off as u64);
+        if body.len() >= BLOCK {
+            items.push(block(start, std::mem::take(&mut body)));
+            start = at;
+        }
+        let to_boundary = usize::try_from(at.wrapping_neg() % 16).unwrap_or(0);
+        let take = if to_boundary > 0 { to_boundary } else { 16 };
+        let chunk = &bytes[off..bytes.len().min(off + take)];
+        match crate::arch::ia64::decode_bundle(chunk, at).filter(|_| to_boundary == 0) {
+            Some(text) => body.push(Stmt::asm(text, chunk.to_vec())),
+            None => body.push(bytes_stmt(chunk)),
+        }
+        off += chunk.len();
+    }
+    if !body.is_empty() {
+        items.push(block(start, body));
+    }
+    items
+}
+
 fn block(addr: u64, body: Vec<Stmt>) -> Item {
     Item::Function(FnDecl {
         addr: Some(addr),
@@ -333,7 +370,8 @@ mod tests {
             elf_language(164, false, false),
             Some("Hexagon:LE:32:default")
         );
-        assert_eq!(elf_language(50, true, false), None);
+        assert_eq!(elf_language(50, true, false), Some(IA64));
+        assert_eq!(elf_language(75, false, false), None);
         assert_eq!(named_language("mipsel"), Some("MIPS:LE:32:default"));
         assert_eq!(named_language("ARM:BE:32:v7"), Some("ARM:BE:32:v7"));
         assert_eq!(named_language("alpha"), Some("21264:LE:64:unix"));
