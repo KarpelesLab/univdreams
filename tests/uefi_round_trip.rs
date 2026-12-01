@@ -335,3 +335,23 @@ fn te_images_decompile_as_pe() {
     let text = round_trip(&volume(&files, 0x1000), "uefi_fv");
     assert!(!text.contains("adapter:"), "{text}");
 }
+
+/// A flash image with no descriptor that starts with a volume (AMD
+/// boards): every volume is found, not just the first.
+#[test]
+fn image_starting_with_a_volume() {
+    let a = volume(&[file(1, uefi::FILETYPE_RAW, 0, b"first volume")], 0x2000);
+    let b = volume(&[file(2, uefi::FILETYPE_RAW, 0, b"second volume")], 0x2000);
+    let mut image = a.clone();
+    image.extend_from_slice(b"ASUSBKP$");
+    image.resize(0x3000, 0xFF);
+    image.extend_from_slice(&b);
+    let text = round_trip(&image, "uefi_image");
+    for want in ["part: \"fv_0\"", "part: \"fv_1\"", "part: \"gap\""] {
+        assert!(text.contains(want), "{want} missing:\n{text}");
+    }
+    // A lone volume with a trailer stays a volume.
+    let mut lone = a;
+    lone.extend_from_slice(&[0x5A; 0x100]);
+    round_trip(&lone, "uefi_fv");
+}

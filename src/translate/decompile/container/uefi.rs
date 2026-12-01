@@ -160,6 +160,14 @@ pub(super) fn volume(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     if !h.is_ffs() {
         return None;
     }
+    // More volumes after this one: a flash image that starts with a
+    // volume (no flash descriptor, as on AMD boards).
+    if bytes
+        .get(h.length as usize..)
+        .is_some_and(|rest| !u::find_volumes(rest).is_empty())
+    {
+        return None;
+    }
     let (files, end) = u::fv_files(bytes, &h)?;
     let fv_end = h.length as usize;
     let erase = h.erase_byte();
