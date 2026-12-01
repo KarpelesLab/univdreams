@@ -1180,8 +1180,10 @@ fn collect_segment_data(
                 offset: seg.fileoff,
                 size: seg.filesize,
             })?;
-        ensure_len(bytes, seg.fileoff, seg.filesize)?;
-        data.push(bytes[seg.fileoff as usize..end as usize].to_vec());
+        // A truncated file (a segment running past its end) keeps
+        // the bytes it has: they're all that's written back.
+        let len = bytes.len() as u64;
+        data.push(bytes[seg.fileoff.min(len) as usize..end.min(len) as usize].to_vec());
     }
     Ok((data, indices))
 }
@@ -1252,9 +1254,9 @@ fn compute_padding(bytes: &[u8], regions: &[Region]) -> Vec<(u64, Vec<u8>)> {
     let file_end = bytes.len() as u64;
     let mut cursor = 0u64;
     for region in regions {
-        if region.range.start > cursor {
+        if region.range.start > cursor && cursor < file_end {
             let start = cursor as usize;
-            let end = region.range.start as usize;
+            let end = region.range.start.min(file_end) as usize;
             padding.push((cursor, bytes[start..end].to_vec()));
         }
         cursor = cursor.max(region.range.end);
@@ -1280,6 +1282,22 @@ mod tests {
         assert!(is_macho(&fat));
         assert!(is_fat(&fat));
         assert!(!is_macho64(&fat));
+    }
+
+    /// A file cut short inside its last segment (`__LINKEDIT`) parses
+    /// and writes back the bytes it has.
+    #[test]
+    fn truncated_segment_round_trips() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/testdata/hello-clang-macho-arm64"
+        );
+        let mut bytes = std::fs::read(path).expect("fixture");
+        for cut in [1, 7, 100] {
+            bytes.truncate(bytes.len() - cut);
+            let macho = MachoFile::parse(&bytes).expect("parses");
+            assert_eq!(macho.write_to_vec(), bytes, "cut {cut}");
+        }
     }
 
     #[test]
