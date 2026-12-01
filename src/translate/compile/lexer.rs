@@ -6,9 +6,6 @@
 //! AST when they appear at significant positions (top level, function
 //! body) and reject them in the middle of expressions.
 
-use std::iter::Peekable;
-use std::str::CharIndices;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TokenKind {
@@ -235,6 +232,12 @@ pub fn tokenize_compact(input: &str) -> Result<Vec<Token>, LexError> {
         }
         let kind_is_eof = tok.kind == TokenKind::Eof;
         if tok.kind == TokenKind::LBracket {
+            if let Some((bytes, rest)) = lexer.byte_list() {
+                out.push(tok);
+                out.push(bytes);
+                lexer = rest;
+                continue;
+            }
             run = Some(lexer.clone());
         }
         out.push(tok);
@@ -285,7 +288,8 @@ fn pinned_asm<'a>(lexer: &Lexer<'a>) -> Option<((String, Vec<u8>), usize, Lexer<
 #[derive(Clone)]
 struct Lexer<'a> {
     src: &'a str,
-    iter: Peekable<CharIndices<'a>>,
+    /// Byte offset of the next character.
+    pos: usize,
     line: u32,
     col: u32,
 }
@@ -294,27 +298,128 @@ impl<'a> Lexer<'a> {
     fn new(src: &'a str) -> Self {
         Self {
             src,
-            iter: src.char_indices().peekable(),
+            pos: 0,
             line: 1,
             col: 1,
         }
     }
 
     fn bump(&mut self) -> Option<(usize, char)> {
-        let next = self.iter.next();
-        if let Some((_, ch)) = next {
-            if ch == '\n' {
-                self.line += 1;
-                self.col = 1;
-            } else {
-                self.col += 1;
-            }
+        let at = self.pos;
+        let ch = self.peek_char()?;
+        self.pos += ch.len_utf8();
+        if ch == '\n' {
+            self.line += 1;
+            self.col = 1;
+        } else {
+            self.col += 1;
         }
-        next
+        Some((at, ch))
     }
 
-    fn peek_char(&mut self) -> Option<char> {
-        self.iter.peek().map(|&(_, c)| c)
+    fn peek_char(&self) -> Option<char> {
+        let &b = self.src.as_bytes().get(self.pos)?;
+        if b.is_ascii() {
+            Some(char::from(b))
+        } else {
+            self.src[self.pos..].chars().next()
+        }
+    }
+
+    /// After a `[`: the [`TokenKind::Bytes`] token [`tokenize_compact`]
+    /// folds its list into, and the lexer at its `]`, read straight from
+    /// the text when the list is written the plain way (`0x12`
+    /// or decimal integers, `,`, ASCII spaces and newlines). `None`
+    /// for anything else, which is then lexed token by token.
+    fn byte_list(&self) -> Option<(Token, Self)> {
+        let src = self.src.as_bytes();
+        let mut l = self.clone();
+        let mut bytes = Vec::new();
+        let mut first: Option<(usize, u32, u32)> = None;
+        let mut end;
+        loop {
+            // Whitespace, then an integer.
+            l.skip_ascii_space(src)?;
+            let start = l.pos;
+            let digits = if src[start..].starts_with(b"0x") || src[start..].starts_with(b"0X") {
+                let n = src[start + 2..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_hexdigit())
+                    .count();
+                (n > 0).then_some((start + 2, start + 2 + n, 16))?
+            } else {
+                let n = src[start..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_digit())
+                    .count();
+                (n > 0).then_some((start, start + n, 10))?
+            };
+            let (lo, hi, radix) = digits;
+            // An identifier character or `_` right after is lexed
+            // otherwise; so is a value too wide for a byte.
+            if src
+                .get(hi)
+                .is_some_and(|&b| b == b'_' || b.is_ascii_alphanumeric() || b == b'.')
+            {
+                return None;
+            }
+            let value = u32::from_str_radix(&self.src[lo..hi.min(lo + 8)], radix).ok()?;
+            if hi - lo > 8 || value > 0xff {
+                return None;
+            }
+            bytes.push(value as u8);
+            if first.is_none() {
+                first = Some((start, l.line, l.col));
+            }
+            l.col += u32::try_from(hi - start).ok()?;
+            l.pos = hi;
+            end = hi;
+            // Whitespace, then `,` or the closing `]`.
+            l.skip_ascii_space(src)?;
+            match src.get(l.pos) {
+                Some(b',') => {
+                    l.pos += 1;
+                    l.col += 1;
+                    end = l.pos;
+                    l.skip_ascii_space(src)?;
+                    if src.get(l.pos) == Some(&b']') {
+                        break;
+                    }
+                }
+                Some(b']') => break,
+                _ => return None,
+            }
+        }
+        let (start, line, col) = first?;
+        if bytes.len() < 2 {
+            return None;
+        }
+        Some((
+            Token {
+                kind: TokenKind::Bytes(bytes),
+                line,
+                col,
+                start,
+                end,
+            },
+            l,
+        ))
+    }
+
+    /// Skip ASCII spaces, tabs and newlines; `None` at the end of
+    /// input.
+    fn skip_ascii_space(&mut self, src: &[u8]) -> Option<()> {
+        loop {
+            match *src.get(self.pos)? {
+                b' ' | b'\t' | b'\r' => self.col += 1,
+                b'\n' => {
+                    self.line += 1;
+                    self.col = 1;
+                }
+                _ => return Some(()),
+            }
+            self.pos += 1;
+        }
     }
 
     fn skip_whitespace(&mut self) {
@@ -402,19 +507,20 @@ impl<'a> Lexer<'a> {
 
     /// Byte position of the next character to be consumed, or
     /// `src.len()` at EOF.
-    fn current_byte_pos(&mut self) -> usize {
-        self.iter.peek().map_or(self.src.len(), |&(p, _)| p)
+    fn current_byte_pos(&self) -> usize {
+        self.pos
     }
 
     fn read_line_comment(&mut self) -> TokenKind {
-        let mut text = String::new();
-        while let Some(c) = self.peek_char() {
-            if c == '\n' {
-                break;
-            }
-            self.bump();
-            text.push(c);
-        }
+        let start = self.pos;
+        let end = self.src[start..]
+            .find('\n')
+            .map_or(self.src.len(), |n| start + n);
+        let text = &self.src[start..end];
+        self.pos = end;
+        self.col = self
+            .col
+            .saturating_add(u32::try_from(text.chars().count()).unwrap_or(u32::MAX));
         TokenKind::Comment(text.trim_start().to_string())
     }
 
@@ -519,7 +625,11 @@ impl<'a> Lexer<'a> {
             }
         }
         let text = &self.src[start..end];
-        let trimmed = text.replace('_', "");
+        let trimmed: std::borrow::Cow<'_, str> = if text.contains('_') {
+            text.replace('_', "").into()
+        } else {
+            text.into()
+        };
         // Strip the leading `-` and the optional `0x` prefix.
         let body = if negative {
             if radix == 16 {
@@ -735,6 +845,29 @@ mod tests {
                     .into_iter()
                     .map(|t| t.kind)
                     .collect::<Vec<_>>(),
+                "{s}"
+            );
+        }
+        // Decimal, upper-case and spread over lines; the token spans
+        // the integers and a trailing comma, from the first one's line
+        // and column, and what follows is where it would be.
+        let src = "x [\n  1, 0X0f,\n  0xff,\n] y";
+        let toks = tokenize_compact(src).unwrap();
+        assert_eq!(toks[2].kind, TokenKind::Bytes(vec![1, 0x0f, 0xff]));
+        assert_eq!((toks[2].line, toks[2].col), (2, 3));
+        assert_eq!(&src[toks[2].start..toks[2].end], "1, 0X0f,\n  0xff,");
+        assert_eq!(
+            (toks[3].kind.clone(), toks[3].line, toks[3].col),
+            (RBracket, 4, 1)
+        );
+        assert_eq!((toks[4].line, toks[4].col), (4, 3));
+        // Not byte lists: a wide value, an identifier, a doubled comma.
+        for s in ["[0x1, 0x0100]", "[0x1, 0x2a.b]", "[1,, 2]", "[1 2]"] {
+            assert!(
+                !tokenize_compact(s)
+                    .unwrap()
+                    .iter()
+                    .any(|t| matches!(t.kind, TokenKind::Bytes(_))),
                 "{s}"
             );
         }

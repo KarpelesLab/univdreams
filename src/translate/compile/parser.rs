@@ -79,12 +79,10 @@ impl<'a> Parser<'a> {
         &self.tokens[self.pos]
     }
 
-    fn bump(&mut self) -> Token {
-        let tok = self.tokens[self.pos].clone();
+    fn bump(&mut self) {
         if self.pos + 1 < self.tokens.len() {
             self.pos += 1;
         }
-        tok
     }
 
     /// The `@asm("text", [bytes])` statement the lexer made one token
@@ -107,66 +105,52 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `label` expected where the cursor is.
+    fn expected_here(&self, label: &str) -> ParseError {
+        let tok = self.peek();
+        ParseError::Expected {
+            expected: label.to_string(),
+            got: describe(&tok.kind),
+            line: tok.line,
+            col: tok.col,
+        }
+    }
+
     fn expect(&mut self, kind: &TokenKind, label: &str) -> Result<(), ParseError> {
-        let tok = self.peek().clone();
-        if &tok.kind == kind {
+        if &self.peek().kind == kind {
             self.bump();
             Ok(())
         } else {
-            Err(ParseError::Expected {
-                expected: label.to_string(),
-                got: describe(&tok.kind),
-                line: tok.line,
-                col: tok.col,
-            })
+            Err(self.expected_here(label))
         }
     }
 
     fn expect_ident(&mut self, label: &str) -> Result<String, ParseError> {
-        let tok = self.peek().clone();
-        if let TokenKind::Ident(name) = &tok.kind {
+        if let TokenKind::Ident(name) = &self.peek().kind {
             let name = name.clone();
             self.bump();
             Ok(name)
         } else {
-            Err(ParseError::Expected {
-                expected: label.to_string(),
-                got: describe(&tok.kind),
-                line: tok.line,
-                col: tok.col,
-            })
+            Err(self.expected_here(label))
         }
     }
 
     fn expect_string(&mut self, label: &str) -> Result<String, ParseError> {
-        let tok = self.peek().clone();
-        if let TokenKind::String(s) = &tok.kind {
+        if let TokenKind::String(s) = &self.peek().kind {
             let s = s.clone();
             self.bump();
             Ok(s)
         } else {
-            Err(ParseError::Expected {
-                expected: label.to_string(),
-                got: describe(&tok.kind),
-                line: tok.line,
-                col: tok.col,
-            })
+            Err(self.expected_here(label))
         }
     }
 
     fn expect_int(&mut self, label: &str) -> Result<u64, ParseError> {
-        let tok = self.peek().clone();
-        if let TokenKind::Int(n) = &tok.kind {
-            let n = *n;
+        if let TokenKind::Int(n) = self.peek().kind {
             self.bump();
             Ok(n)
         } else {
-            Err(ParseError::Expected {
-                expected: label.to_string(),
-                got: describe(&tok.kind),
-                line: tok.line,
-                col: tok.col,
-            })
+            Err(self.expected_here(label))
         }
     }
 
@@ -280,10 +264,10 @@ impl<'a> Parser<'a> {
     /// Parse `[byte, byte, …]` where each byte is an integer in 0..=255.
     /// Used by `@asm("text", [bytes])` and (future) `@raw([bytes])`.
     fn parse_byte_list(&mut self) -> Result<Vec<u8>, ParseError> {
-        let bracket = self.peek().clone();
         self.expect(&TokenKind::LBracket, "`[` to open byte list")?;
-        if let TokenKind::Bytes(bytes) = &self.peek().kind {
-            let out = bytes.clone();
+        // Moved out: each token is parsed once.
+        if let TokenKind::Bytes(bytes) = &mut self.tokens[self.pos].kind {
+            let out = std::mem::take(bytes);
             self.pos += 1;
             self.expect(&TokenKind::RBracket, "`]` to close byte list")?;
             return Ok(out);
@@ -291,14 +275,14 @@ impl<'a> Parser<'a> {
         let mut out = Vec::new();
         if self.peek().kind != TokenKind::RBracket {
             loop {
-                let tok = self.peek().clone();
+                let (line, col) = (self.peek().line, self.peek().col);
                 let n = self.expect_int("byte value (0..=255)")?;
                 if n > 0xff {
                     return Err(ParseError::Expected {
                         expected: "byte value (0..=255)".into(),
                         got: format!("integer 0x{n:x}"),
-                        line: tok.line,
-                        col: tok.col,
+                        line,
+                        col,
                     });
                 }
                 out.push(n as u8);
@@ -311,7 +295,6 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&TokenKind::RBracket, "`]` to close byte list")?;
-        let _ = bracket; // kept for potential future use in error messages
         Ok(out)
     }
 
@@ -997,9 +980,8 @@ impl<'a> Parser<'a> {
     /// and commas — this excludes memory-expression `[…]`s and
     /// hex-literal blocks like `[1C201030h]`.
     fn parse_move_stmt(&mut self) -> Result<Stmt, ParseError> {
-        let stmt_start_tok = self.peek().clone();
-        let stmt_line = stmt_start_tok.line;
-        let stmt_start = stmt_start_tok.start;
+        let stmt_line = self.peek().line;
+        let stmt_start = self.peek().start;
         // Walk on this line and collect:
         //   - last `=` at depth 0
         //   - last `[…]` at depth 0 whose contents look like a
@@ -2507,16 +2489,18 @@ fn module_bits(fields: &[crate::ast::Field]) -> Option<u32> {
 /// `build.parts`.
 fn container_part(module: &[crate::ast::Field], name: &str) -> Option<Vec<crate::ast::Field>> {
     use crate::ast::Value;
-    let block = |fields: &[crate::ast::Field], key: &str| {
+    // Only the part is copied: `build` holds every part, and a
+    // container has many.
+    fn block<'f>(fields: &'f [crate::ast::Field], key: &str) -> Option<&'f [crate::ast::Field]> {
         fields
             .iter()
             .find(|f| f.name == key)
             .and_then(|f| match &f.value {
-                Value::Block(b) => Some(b.clone()),
+                Value::Block(b) => Some(b.as_slice()),
                 _ => None,
             })
-    };
-    block(&block(&block(module, "build")?, "parts")?, name)
+    }
+    block(block(block(module, "build")?, "parts")?, name).map(<[_]>::to_vec)
 }
 
 fn encode_prologue_bytes(_kind: &str, params: &crate::ast::PrologueParams, bits: u32) -> Vec<u8> {
