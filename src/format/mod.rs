@@ -24,6 +24,7 @@
 //!   archives; [`trx`] — Broadcom TRX images; [`dfu`] — USB DFU
 //!   and ST DfuSe files; [`uf2`] — UF2 block files; [`android`] —
 //!   Android boot images; [`fmap`] — Chromium / coreboot flash maps.
+//! * [`optionrom`] — PCI expansion ROM images.
 //! * [`cbfs`] — coreboot file systems (files, stages, payloads); [`lz4`]
 //!   — LZ4 block and frame decoding.
 //! * [`tiano`] — EFI 1.1 and Tiano compression (UEFI compression
@@ -58,6 +59,7 @@ pub mod lzma;
 pub mod macho;
 pub mod mbn;
 pub mod ne;
+pub mod optionrom;
 pub mod pe;
 pub mod raw;
 pub mod solana;

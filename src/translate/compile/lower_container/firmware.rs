@@ -308,3 +308,54 @@ pub(super) fn lower_bzip2(file: &UdFile) -> Result<Vec<u8>> {
     out.extend(blob(&b, &mem, "trailer")?);
     Ok(out)
 }
+
+/// Field `name`: a part's bytes, inline bytes, or nothing.
+fn bytes_or_part(f: &Fields, mem: &Memory, name: &str) -> Result<Vec<u8>> {
+    match f.get(name) {
+        Some(Value::String(part)) => mem
+            .part(part)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| f.error(format!("no part `{part}`"))),
+        _ => f.bytes(name),
+    }
+}
+
+pub(super) fn lower_pci_rom(file: &UdFile) -> Result<Vec<u8>> {
+    use crate::format::tiano::{self, Version};
+    let parts = lower_parts(file, "pci_rom")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "pci_rom")?;
+    let mut out = Vec::new();
+    for v in b.list("images")? {
+        let e = b.entry(v)?;
+        if e.get("part").is_some() {
+            out.extend(bytes_or_part(&e, &mem, "part")?);
+            continue;
+        }
+        out.extend(bytes_or_part(&e, &mem, "header")?);
+        let pe = bytes_or_part(&e, &mem, "data")?;
+        if e.get("codec").is_some() {
+            let kept = bytes_or_part(&e, &mem, "stream")?;
+            if !kept.is_empty() && tiano::decompress(&kept, Version::Efi).is_some_and(|d| d == pe) {
+                out.extend(kept);
+            } else {
+                out.extend(tiano::compress(&pe, Version::Efi));
+            }
+        } else {
+            out.extend(pe);
+        }
+        if e.get("pad_fill").is_some() {
+            let fill: u8 = e.int_as("pad_fill")?;
+            out.resize(out.len() + e.int_as::<usize>("pad_len")?, fill);
+        } else {
+            out.extend(bytes_or_part(&e, &mem, "pad")?);
+        }
+    }
+    if b.get("trailer_fill").is_some() {
+        let fill: u8 = b.int_as("trailer_fill")?;
+        out.resize(out.len() + b.int_as::<usize>("trailer_len")?, fill);
+    } else {
+        out.extend(blob(&b, &mem, "trailer")?);
+    }
+    Ok(out)
+}

@@ -694,3 +694,55 @@ fn cbfs_files_stages_and_payloads() {
     let again = univdreams::ast::emit(&decompile_container(&rebuilt, None).unwrap());
     assert_eq!(again.matches("stream: \"").count(), 1, "{again}");
 }
+
+/// A PCI ROM image header with its `PCIR` at 0x1C.
+fn rom_image(code_type: u8, blocks: u16, last: bool) -> Vec<u8> {
+    let mut v = vec![0u8; usize::from(blocks) * 512];
+    v[0] = 0x55;
+    v[1] = 0xAA;
+    v[2] = u8::try_from(blocks).unwrap();
+    v[0x18] = 0x1C;
+    v[0x1C..0x20].copy_from_slice(b"PCIR");
+    v[0x2C..0x2E].copy_from_slice(&blocks.to_le_bytes());
+    v[0x30] = code_type;
+    v[0x31] = if last { 0x80 } else { 0 };
+    v
+}
+
+/// PCI option ROMs: the legacy image as x86 real-mode code, the EFI
+/// image's driver EfiCompress-ed, re-made, and decompiled as a PE.
+#[test]
+fn option_rom_images() {
+    use univdreams::format::tiano::{self, Version};
+    let mut legacy = rom_image(0, 1, false);
+    legacy[3..6].copy_from_slice(&[0xE9, 0x10, 0x00]);
+    let pe = fixture("loops-mingw15-O0-i386.exe");
+    let stream = tiano::compress(&pe, Version::Efi);
+    let blocks = u16::try_from((0x40 + stream.len()).div_ceil(512)).unwrap();
+    let mut efi = rom_image(3, blocks, true);
+    efi[4..8].copy_from_slice(&0x0EF1u32.to_le_bytes());
+    efi[8..10].copy_from_slice(&11u16.to_le_bytes());
+    efi[10..12].copy_from_slice(&0x14Cu16.to_le_bytes());
+    efi[12..14].copy_from_slice(&1u16.to_le_bytes());
+    efi[0x16..0x18].copy_from_slice(&0x40u16.to_le_bytes());
+    efi[0x40..0x40 + stream.len()].copy_from_slice(&stream);
+    let mut rom = legacy;
+    rom.extend(efi);
+    rom.resize(rom.len() + 0x800, 0xFF);
+    // The PE's items don't print and parse back to the same AST, so
+    // only the bytes are compared.
+    let ast = decompile_container(&rom, None).unwrap();
+    let out = univdreams::ast::emit(&ast);
+    assert_eq!(lower_any(&parse(&out).unwrap()).unwrap(), rom);
+    for want in [
+        "format: \"pci_rom\"",
+        "arch: \"x86_16\"",
+        "codec: \"efi\"",
+        "format: \"pe\"",
+        "pad_fill: 0x0",
+        "trailer_fill: 0xff",
+    ] {
+        assert!(out.contains(want), "{want} missing:\n{out}");
+    }
+    assert!(!out.contains("stream:"), "{out}");
+}

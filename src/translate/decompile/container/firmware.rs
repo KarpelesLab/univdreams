@@ -280,3 +280,99 @@ pub(super) fn bzip2(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     }
     Some(fields)
 }
+
+/// `bytes` as field `name` of an entry: inline when short, else part
+/// `part`.
+fn entry_blob(b: &mut Builder, e: &mut Vec<Field>, name: &str, part: &str, bytes: &[u8]) {
+    if bytes.len() <= super::INLINE_BLOB {
+        e.push(field(name, super::byte_list(bytes)));
+    } else {
+        b.raw_part(part, bytes);
+        e.push(field(name, Value::String(part.into())));
+    }
+}
+
+/// PCI expansion ROMs: each image a part — legacy x86 code as an
+/// `x86_16` image, an EFI image as its header and the PE image
+/// (decompressed when EfiCompress-ed, the stream re-made by the ported
+/// compressor or kept).
+pub(super) fn pci_rom(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
+    use crate::format::optionrom::{self as r, EfiHeader};
+    use crate::format::tiano::{self, Version};
+    let (images, end) = r::images(bytes)?;
+    let mut list = Vec::new();
+    for (i, img) in images.iter().enumerate() {
+        let name = format!("image_{i}");
+        let mut e = Vec::new();
+        let efi = (img.code_type == Some(r::CODE_EFI))
+            .then(|| EfiHeader::parse(img.bytes))
+            .flatten()
+            .filter(|h| usize::from(h.image_offset) < img.bytes.len() && h.compression <= 1);
+        if let Some(h) = efi {
+            let off = usize::from(h.image_offset);
+            let rest = &img.bytes[off..];
+            let (stored, pe) = if h.compression == 1 {
+                let n = rest
+                    .get(..4)
+                    .map(|c| 8 + u32::from_le_bytes(c.try_into().expect("4 bytes")) as usize);
+                let stream = n.and_then(|n| rest.get(..n));
+                match stream.and_then(|s| Some((s, tiano::decompress(s, Version::Efi)?))) {
+                    Some((s, pe)) => (s, pe),
+                    None => (rest, Vec::new()),
+                }
+            } else {
+                let n = r::pe_len(rest).unwrap_or(rest.len());
+                (&rest[..n], rest[..n].to_vec())
+            };
+            if !pe.is_empty() || h.compression == 0 {
+                entry_blob(
+                    b,
+                    &mut e,
+                    "header",
+                    &format!("{name}.header"),
+                    &img.bytes[..off],
+                );
+                if h.compression == 1 {
+                    e.push(field("codec", Value::String("efi".into())));
+                    if tiano::compress(&pe, Version::Efi) != stored {
+                        let s = format!("{name}.stream");
+                        b.raw_part(&s, stored);
+                        e.push(field("stream", Value::String(s)));
+                    }
+                }
+                b.part(&name, 0, &pe);
+                e.push(field("data", Value::String(name.clone())));
+                let pad = &rest[stored.len()..];
+                match pad {
+                    [] => {}
+                    [x, ..] if pad.iter().all(|c| c == x) => {
+                        e.push(int("pad_fill", *x));
+                        e.push(int("pad_len", pad.len() as u64));
+                    }
+                    _ => entry_blob(b, &mut e, "pad", &format!("{name}.pad"), pad),
+                }
+                list.push(Value::Block(e));
+                continue;
+            }
+        }
+        // Legacy (or unknown) code: the whole image, x86 real mode.
+        let arch = match img.code_type {
+            None | Some(r::CODE_X86) => "x86_16",
+            _ => "unknown",
+        };
+        b.flat_part(&name, 0, img.bytes, arch);
+        e.push(field("part", Value::String(name)));
+        list.push(Value::Block(e));
+    }
+    let mut fields = vec![field("images", Value::List(list))];
+    let rest = &bytes[end..];
+    match rest {
+        [] => {}
+        [x, ..] if rest.len() > 1 && rest.iter().all(|c| c == x) => {
+            fields.push(int("trailer_fill", *x));
+            fields.push(int("trailer_len", rest.len() as u64));
+        }
+        _ => b.blob(&mut fields, "trailer", rest),
+    }
+    Some(fields)
+}

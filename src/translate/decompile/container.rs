@@ -82,6 +82,7 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
         || looks_like_uefi(bytes)
         || crate::format::fmap::find(bytes).is_some()
         || bytes.starts_with(crate::format::cbfs::MAGIC)
+        || crate::format::optionrom::images(bytes).is_some()
 }
 
 /// A UEFI capsule, firmware volume, or flash image holding one.
@@ -201,6 +202,7 @@ const FORMATS: &[(&str, ParseFn)] = &[
     ("uefi_capsule", uefi::capsule),
     ("uefi_fv", uefi::volume),
     ("cbfs", cbfs::cbfs),
+    ("pci_rom", firmware::pci_rom),
     ("gzip", gzip),
     ("uimage", uimage),
     ("dtb", dtb),
@@ -273,6 +275,18 @@ impl Builder<'_> {
     fn part_of_arch(&mut self, name: &str, addr: u64, bytes: &[u8], arch: Option<&str>) {
         let arch = self.arch.or(arch);
         let inner = decompile_embedded(bytes, arch, addr, self.depth, self.opaque);
+        self.push(name, addr, inner);
+    }
+
+    /// Add `bytes` as part `name`, a flat image of `arch` (unless
+    /// `--arch` said otherwise) at `addr`, not looked into further.
+    fn flat_part(&mut self, name: &str, addr: u64, bytes: &[u8], arch: &str) {
+        let arch = self.arch.unwrap_or(arch);
+        let inner = if self.opaque {
+            super::raw::decompile_raw_opaque(bytes, "unknown", addr)
+        } else {
+            super::decompile_raw_opaque(bytes, arch, addr)
+        };
         self.push(name, addr, inner);
     }
 
