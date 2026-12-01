@@ -1137,40 +1137,31 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 let image = univdreams::format::raw::RawImage::new(bytes, load_addr);
                 univdreams::translate::decompile::decompile_raw_6502_to_text(&image)
                     .with_context(|| format!("decompile {} as 6502 raw", input.display()))?
-            } else if let Some(guess) = univdreams::analysis::cpu_detect::detect_cpu(&bytes) {
-                // No format recognised it: code whose CPU stands out.
-                // A guess disassembles images up to a size; larger ones
-                // (whole flash dumps, archives nothing unpacked) are
-                // labelled and kept as bytes unless `--arch` insists.
-                const AUTO_DISASSEMBLY_LIMIT: usize = 16 << 20;
-                let disassemble = bytes.len() <= AUTO_DISASSEMBLY_LIMIT;
-                eprintln!(
-                    "{}: detected CPU: {} (--arch {}; score {:.0}, next {:.0}){}",
-                    input.display(),
-                    guess.cpu.name,
-                    guess.cpu.arch,
-                    guess.score,
-                    guess.runner_up,
-                    if disassemble {
-                        ""
-                    } else {
-                        "; too large to disassemble without --arch"
-                    }
-                );
-                if disassemble {
-                    headerless(&bytes, guess.cpu.arch)?
-                } else {
-                    univdreams::ast::emit(
-                        &univdreams::translate::decompile::decompile_raw_labelled(
-                            &bytes,
-                            guess.cpu.arch,
-                            load_addr.unwrap_or(0),
-                        ),
-                    )
-                }
             } else {
-                // Nothing recognised it: keep it whole as opaque bytes.
-                headerless(&bytes, "unknown")?
+                // Nothing recognised it: the CPU it looks like, or opaque
+                // bytes.
+                let (ast, guess) = univdreams::translate::decompile::decompile_raw_guessed(
+                    &bytes,
+                    load_addr.unwrap_or(0),
+                );
+                if let Some(guess) = guess {
+                    let large =
+                        bytes.len() > univdreams::translate::decompile::GUESS_DISASSEMBLY_LIMIT;
+                    eprintln!(
+                        "{}: detected CPU: {} (--arch {}; score {:.0}, next {:.0}){}",
+                        input.display(),
+                        guess.cpu.name,
+                        guess.cpu.arch,
+                        guess.score,
+                        guess.runner_up,
+                        if large {
+                            "; too large to disassemble without --arch"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+                univdreams::ast::emit(&ast)
             };
             if let Some(path) = out {
                 std::fs::write(&path, source)

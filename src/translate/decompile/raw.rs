@@ -20,11 +20,24 @@ pub fn decompile_raw_opaque(bytes: &[u8], arch: &str, load_addr: u64) -> UdFile 
     decompile_raw(bytes, arch, load_addr, true)
 }
 
-/// [`decompile_raw_opaque`] without disassembling: the image is
-/// labelled with `arch` but kept as `@raw` blocks.
+/// Largest image disassembled for a guessed CPU; larger ones (whole
+/// flash dumps, archives nothing unpacked) are labelled but kept as
+/// bytes, as a wrong guess on one would cost minutes for a garbage
+/// listing.
+pub const GUESS_DISASSEMBLY_LIMIT: usize = 16 << 20;
+
+/// [`decompile_raw_opaque`] for an image whose CPU nothing names: the
+/// one [`crate::analysis::cpu_detect::detect_cpu`] finds, if any
+/// (disassembled up to [`GUESS_DISASSEMBLY_LIMIT`]), else `"unknown"`.
 #[must_use]
-pub fn decompile_raw_labelled(bytes: &[u8], arch: &str, load_addr: u64) -> UdFile {
-    decompile_raw(bytes, arch, load_addr, false)
+pub fn decompile_raw_guessed(
+    bytes: &[u8],
+    load_addr: u64,
+) -> (UdFile, Option<crate::analysis::cpu_detect::CpuGuess>) {
+    let guess = crate::analysis::cpu_detect::detect_cpu(bytes);
+    let arch = guess.map_or("unknown", |g| g.cpu.arch);
+    let disassemble = bytes.len() <= GUESS_DISASSEMBLY_LIMIT;
+    (decompile_raw(bytes, arch, load_addr, disassemble), guess)
 }
 
 fn decompile_raw(bytes: &[u8], arch: &str, load_addr: u64, disassemble: bool) -> UdFile {

@@ -1,6 +1,8 @@
 //! Firmware containers (Intel HEX, S-records, TI-TXT, gzip) decompile
 //! to their structure plus the payload, and compile back byte for byte.
 
+use std::fmt::Write as _;
+
 use univdreams::ast::{Item, UdFile, Value};
 use univdreams::translate::compile::{lower_any, parse};
 use univdreams::translate::decompile::decompile_container;
@@ -54,6 +56,36 @@ fn intel_hex_payload_disassembles_with_arch() {
             .iter()
             .any(|i| matches!(i, Item::Function(_)))
     );
+}
+
+#[test]
+fn intel_hex_payload_disassembles_as_the_cpu_it_looks_like() {
+    // Thumb code in Intel HEX, which names no CPU.
+    let code = fixture("cpu-detect/thumb.bin");
+    let mut hex = String::new();
+    for (i, chunk) in code.chunks(16).enumerate() {
+        let addr = u16::try_from(i * 16).unwrap();
+        let mut record = vec![u8::try_from(chunk.len()).unwrap()];
+        record.extend(addr.to_be_bytes());
+        record.push(0);
+        record.extend(chunk);
+        let sum = record.iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        record.push(sum.wrapping_neg());
+        hex.push(':');
+        for b in record {
+            write!(hex, "{b:02X}").unwrap();
+        }
+        hex.push('\n');
+    }
+    hex.push_str(":00000001FF\n");
+    let ast = round_trip(hex.as_bytes(), "ihex", None);
+    if cfg!(feature = "sleigh") {
+        assert!(
+            section(&ast, "segment_0")
+                .iter()
+                .any(|i| matches!(i, Item::Function(_)))
+        );
+    }
 }
 
 #[test]

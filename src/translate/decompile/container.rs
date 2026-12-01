@@ -157,8 +157,9 @@ fn outline(ast: &UdFile) -> UdFile {
 }
 
 /// Decompile an image found inside a container: an ELF, PE or Mach-O
-/// as such, a nested container, otherwise a flat image of `arch` at
-/// `load_addr`. With `opaque`, nested images are kept as bytes.
+/// as such, a nested container, otherwise a flat image of `arch` (or of
+/// the CPU it looks like) at `load_addr`. With `opaque`, nested images
+/// are kept as bytes.
 #[must_use]
 pub fn decompile_embedded(
     bytes: &[u8],
@@ -167,7 +168,11 @@ pub fn decompile_embedded(
     depth: usize,
     opaque: bool,
 ) -> UdFile {
-    let flat = || super::decompile_raw_opaque(bytes, arch.unwrap_or("unknown"), load_addr);
+    // A payload whose CPU nothing names gets the one it looks like.
+    let flat = || match arch.filter(|&a| a != "unknown") {
+        Some(arch) => super::decompile_raw_opaque(bytes, arch, load_addr),
+        None => super::raw::decompile_raw_guessed(bytes, load_addr).0,
+    };
     if opaque {
         return super::raw::decompile_raw_opaque(bytes, "unknown", load_addr);
     }
