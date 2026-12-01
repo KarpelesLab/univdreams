@@ -186,10 +186,16 @@ fn failing_functions(ast: &UdFile, bytes: &[u8]) -> HashSet<u64> {
 /// an overlap) and why.
 fn whole_file_culprits(ast: &UdFile, bytes: &[u8]) -> Result<(), (HashSet<u64>, String)> {
     let ranges = function_ranges(ast);
+    // The ranges are sorted and each ends where the next item starts:
+    // only those sharing the last start at or before `at` can hold it.
     let containing = |at: u64| -> HashSet<u64> {
-        ranges
+        let below = &ranges[..ranges.partition_point(|(start, _, _)| *start <= at)];
+        let last = below.last().map(|(start, _, _)| *start);
+        below
             .iter()
-            .filter(|(start, end, _)| *start <= at && at < *end)
+            .rev()
+            .take_while(|(start, _, _)| Some(*start) == last)
+            .filter(|(_, end, _)| at < *end)
             .map(|(start, _, _)| *start)
             .collect()
     };

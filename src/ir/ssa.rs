@@ -52,7 +52,7 @@ use crate::common::VAddr;
 use crate::ir::{ArchInsn, BasicBlock, Function, Terminator};
 
 /// A variable tracked by SSA.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Var {
     /// A named register. The string identity is the arch's
@@ -317,24 +317,31 @@ where
     let dom_children = invert_dom_tree(&dom);
     let mut ssa = SsaInfo::default();
     let mut stacks: HashMap<Var, Vec<DefId>> = HashMap::new();
-    let entry_vars = collect_all_vars(&block_rw, &phi_blocks);
+    // Defs are numbered in a fixed order, not a hash map's.
+    let mut entry_vars: Vec<Var> = collect_all_vars(&block_rw, &phi_blocks)
+        .into_iter()
+        .collect();
+    entry_vars.sort_unstable();
     for var in &entry_vars {
         let id = alloc_def(&mut ssa, var.clone(), DefSite::Entry);
         stacks.entry(var.clone()).or_default().push(id);
     }
     let mut phi_def_at: HashMap<(usize, Var), DefId> = HashMap::new();
-    for (var, blocks) in &phi_blocks {
-        for &b in blocks {
-            let id = alloc_def(
-                &mut ssa,
-                var.clone(),
-                DefSite::Phi {
-                    block: f.blocks[b].addr,
-                    incoming: Vec::new(),
-                },
-            );
-            phi_def_at.insert((b, var.clone()), id);
-        }
+    let mut phis: Vec<(&Var, usize)> = phi_blocks
+        .iter()
+        .flat_map(|(var, blocks)| blocks.iter().map(move |&b| (var, b)))
+        .collect();
+    phis.sort_unstable();
+    for (var, b) in phis {
+        let id = alloc_def(
+            &mut ssa,
+            var.clone(),
+            DefSite::Phi {
+                block: f.blocks[b].addr,
+                incoming: Vec::new(),
+            },
+        );
+        phi_def_at.insert((b, var.clone()), id);
     }
 
     rename_dfs(
@@ -558,49 +565,68 @@ fn invert_dom_tree(dom: &[usize]) -> Vec<Vec<usize>> {
 }
 
 fn rename_dfs(
-    b: usize,
+    root: usize,
     dom_children: &[Vec<usize>],
     phi_def_at: &HashMap<(usize, Var), DefId>,
     rw: &BlockRw,
     ssa: &mut SsaInfo,
     stacks: &mut HashMap<Var, Vec<DefId>>,
 ) {
-    // Snapshot stack lengths so we can pop on the way out.
-    let snapshot: HashMap<Var, usize> = stacks.iter().map(|(v, s)| (v.clone(), s.len())).collect();
-
-    // 1. Phi defs at this block's entry get pushed before any insn.
-    for ((bi, var), def) in phi_def_at {
-        if *bi == b {
-            stacks.entry(var.clone()).or_default().push(*def);
-        }
+    // Walked with an explicit stack (a dominator tree can be as deep
+    // as a function has blocks): `Enter` renames a block and queues
+    // its children, `Leave` pops the defs it pushed.
+    enum Step {
+        Enter(usize),
+        Leave(Vec<Var>),
     }
+    // Each block's phis, so a block doesn't scan every phi.
+    let mut phis_of: Vec<Vec<(&Var, DefId)>> = vec![Vec::new(); rw.len()];
+    for ((bi, var), def) in phi_def_at {
+        phis_of[*bi].push((var, *def));
+    }
+    let mut work = vec![Step::Enter(root)];
+    while let Some(step) = work.pop() {
+        let b = match step {
+            Step::Enter(b) => b,
+            Step::Leave(pushed) => {
+                for var in pushed {
+                    if let Some(stk) = stacks.get_mut(&var) {
+                        stk.pop();
+                    }
+                }
+                continue;
+            }
+        };
+        let mut pushed: Vec<Var> = Vec::new();
 
-    // 2. Walk instructions in order: record reads against
-    //    top-of-stack, then push new defs for writes.
-    for (ip, reads, writes) in &rw[b] {
-        for r in reads {
-            if let Some(top) = stacks.get(r).and_then(|s| s.last()).copied() {
-                ssa.use_at.insert((*ip, r.clone()), top);
-                ssa.defs[top.0 as usize].uses.push(*ip);
+        // 1. Phi defs at this block's entry get pushed before any insn.
+        for &(var, def) in &phis_of[b] {
+            stacks.entry(var.clone()).or_default().push(def);
+            pushed.push(var.clone());
+        }
+
+        // 2. Walk instructions in order: record reads against
+        //    top-of-stack, then push new defs for writes.
+        for (ip, reads, writes) in &rw[b] {
+            for r in reads {
+                if let Some(top) = stacks.get(r).and_then(|s| s.last()).copied() {
+                    ssa.use_at.insert((*ip, r.clone()), top);
+                    ssa.defs[top.0 as usize].uses.push(*ip);
+                }
+            }
+            for w in writes {
+                let id = alloc_def(ssa, w.clone(), DefSite::Insn(*ip));
+                ssa.def_at.insert((*ip, w.clone()), id);
+                stacks.entry(w.clone()).or_default().push(id);
+                pushed.push(w.clone());
             }
         }
-        for w in writes {
-            let id = alloc_def(ssa, w.clone(), DefSite::Insn(*ip));
-            ssa.def_at.insert((*ip, w.clone()), id);
-            stacks.entry(w.clone()).or_default().push(id);
-        }
-    }
 
-    // 3. Recurse into dominator-tree children.
-    for &c in &dom_children[b] {
-        rename_dfs(c, dom_children, phi_def_at, rw, ssa, stacks);
-    }
-
-    // 4. Pop everything pushed at this level.
-    for (var, stk) in stacks.iter_mut() {
-        let target_len = snapshot.get(var).copied().unwrap_or(0);
-        while stk.len() > target_len {
-            stk.pop();
+        // 3. Dominator-tree children, in order, then 4. pop everything
+        //    pushed at this level.
+        work.push(Step::Leave(pushed));
+        for &c in dom_children[b].iter().rev() {
+            work.push(Step::Enter(c));
         }
     }
 }
@@ -611,15 +637,17 @@ fn fill_phi_incoming<I: ArchInsn>(
     preds: &[Vec<usize>],
     f: &Function<I>,
 ) {
+    // The defs each instruction makes, by IP.
+    let mut defs_by_ip: HashMap<u64, Vec<(&Var, DefId)>> = HashMap::new();
+    for ((ip, var), did) in &ssa.def_at {
+        defs_by_ip.entry(*ip).or_default().push((var, *did));
+    }
     let mut exit_def: HashMap<(usize, Var), DefId> = HashMap::new();
     for (b, block) in f.blocks.iter().enumerate() {
         let mut last: HashMap<Var, DefId> = HashMap::new();
         for insn in &block.insns {
-            let ip = insn.addr().0;
-            for ((iip, var), did) in &ssa.def_at {
-                if *iip == ip {
-                    last.insert(var.clone(), *did);
-                }
+            for &(var, did) in defs_by_ip.get(&insn.addr().0).into_iter().flatten() {
+                last.insert(var.clone(), did);
             }
         }
         for (var, did) in last {
