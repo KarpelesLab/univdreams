@@ -744,7 +744,9 @@ impl RegState {
         // `replace_register_word` already guards this, but the
         // ordering is a small safety belt.
         let mut names: Vec<&String> = self.values.keys().collect();
-        names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+        // Then by name: a value can name another register, so the
+        // order is part of the result and mustn't be a hash map's.
+        names.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         for reg in names {
             let val = &self.values[reg];
             result = replace_register_word(&result, reg, val);
