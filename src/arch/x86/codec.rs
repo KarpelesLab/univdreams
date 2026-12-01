@@ -26,6 +26,23 @@ impl X86Codec {
     pub const BITS64: Self = Self(Bitness::Bits64);
     /// 32-bit codec singleton.
     pub const BITS32: Self = Self(Bitness::Bits32);
+
+    /// `target` as a branch from `source_ip` reaches it. Below 64
+    /// bits, addresses wrap at 2^32: a `call` near the bottom of the
+    /// address space reaches one near the top. That target is given
+    /// back as the address the same displacement reaches without the
+    /// wrap, which the encoders take modulo 2^64.
+    fn near(self, source_ip: u64, target: u64) -> u64 {
+        let (Ok(source), Ok(to)) = (u32::try_from(source_ip), u32::try_from(target)) else {
+            return target;
+        };
+        if self.0 == Bitness::Bits64 {
+            return target;
+        }
+        #[allow(clippy::cast_possible_wrap)]
+        let delta = to.wrapping_sub(source) as i32;
+        source_ip.wrapping_add_signed(i64::from(delta))
+    }
 }
 
 impl ArchCodec for X86Codec {
@@ -47,8 +64,12 @@ impl ArchCodec for X86Codec {
         target: u64,
         hints: EncodeHints,
     ) -> Result<Vec<u8>, ArchError> {
-        encode_jmp(source_ip, target, hints.wide_or(false))
-            .map_err(|e| ArchError::OutOfRange(e.to_string()))
+        encode_jmp(
+            source_ip,
+            self.near(source_ip, target),
+            hints.wide_or(false),
+        )
+        .map_err(|e| ArchError::OutOfRange(e.to_string()))
     }
 
     fn encode_call(
@@ -57,7 +78,8 @@ impl ArchCodec for X86Codec {
         target: u64,
         _hints: EncodeHints,
     ) -> Result<Vec<u8>, ArchError> {
-        encode_call_rel32(source_ip, target).map_err(|e| ArchError::OutOfRange(e.to_string()))
+        encode_call_rel32(source_ip, self.near(source_ip, target))
+            .map_err(|e| ArchError::OutOfRange(e.to_string()))
     }
 
     /// x86 doesn't have a single text-driven cond-jump form (the
@@ -83,8 +105,13 @@ impl ArchCodec for X86Codec {
         target: u64,
         hints: EncodeHints,
     ) -> Result<Vec<u8>, ArchError> {
-        encode_jcc(source_ip, target, cond_code, hints.wide_or(false))
-            .map_err(|e| ArchError::OutOfRange(e.to_string()))
+        encode_jcc(
+            source_ip,
+            self.near(source_ip, target),
+            cond_code,
+            hints.wide_or(false),
+        )
+        .map_err(|e| ArchError::OutOfRange(e.to_string()))
     }
 
     fn encode_switch_dispatch(&self, spec: &SwitchSpec) -> Result<Vec<u8>, ArchError> {
@@ -105,11 +132,19 @@ impl ArchCodec for X86Codec {
     }
 
     fn encoded_jump_size(&self, source_ip: u64, target: u64, hints: EncodeHints) -> usize {
-        encoded_jmp_size(source_ip, target, hints.wide_or(false))
+        encoded_jmp_size(
+            source_ip,
+            self.near(source_ip, target),
+            hints.wide_or(false),
+        )
     }
 
     fn encoded_cond_jump_size(&self, source_ip: u64, target: u64, hints: EncodeHints) -> usize {
-        encoded_jcc_size(source_ip, target, hints.wide_or(false))
+        encoded_jcc_size(
+            source_ip,
+            self.near(source_ip, target),
+            hints.wide_or(false),
+        )
     }
 
     fn encoded_call_size(&self, _source_ip: u64, _target: u64, _hints: EncodeHints) -> usize {

@@ -1468,6 +1468,13 @@ pub fn roundtrip_bytes(bitness: Bitness, bytes: &[u8], rip: u64) -> Result<Vec<D
     Ok(insns)
 }
 
+/// `target - after` as the CPU computes it, modulo 2^64: a branch
+/// near the top of the address space can reach one near the bottom.
+#[allow(clippy::cast_possible_wrap)]
+fn rel_from(after: u64, target: u64) -> i64 {
+    target.wrapping_sub(after) as i64
+}
+
 /// Errors emitted by [`encode_jmp`].
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -1497,7 +1504,7 @@ pub fn encode_jmp(
 ) -> std::result::Result<Vec<u8>, JumpEncodeError> {
     if !wide {
         let after_rel8 = source_ip.wrapping_add(2);
-        let rel8 = i128::from(target).wrapping_sub(i128::from(after_rel8));
+        let rel8 = rel_from(after_rel8, target);
         if (-128..=127).contains(&rel8) {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let imm = rel8 as i8 as u8;
@@ -1505,7 +1512,7 @@ pub fn encode_jmp(
         }
     }
     let after_rel32 = source_ip.wrapping_add(5);
-    let rel = i128::from(target).wrapping_sub(i128::from(after_rel32));
+    let rel = rel_from(after_rel32, target);
     let rel32 = i32::try_from(rel).map_err(|_| JumpEncodeError::OutOfRange {
         from: source_ip,
         to: target,
@@ -1521,7 +1528,7 @@ pub fn encode_jmp(
 pub fn encoded_jmp_size(source_ip: u64, target: u64, wide: bool) -> usize {
     if !wide {
         let after_rel8 = source_ip.wrapping_add(2);
-        let rel8 = i128::from(target).wrapping_sub(i128::from(after_rel8));
+        let rel8 = rel_from(after_rel8, target);
         if (-128..=127).contains(&rel8) {
             return 2;
         }
@@ -1551,7 +1558,7 @@ pub fn encode_jcc(
     let cc = cond_code & 0x0f;
     if !wide {
         let after_rel8 = source_ip.wrapping_add(2);
-        let rel8 = i128::from(target).wrapping_sub(i128::from(after_rel8));
+        let rel8 = rel_from(after_rel8, target);
         if (-128..=127).contains(&rel8) {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let imm = rel8 as i8 as u8;
@@ -1559,7 +1566,7 @@ pub fn encode_jcc(
         }
     }
     let after_rel32 = source_ip.wrapping_add(6);
-    let rel = i128::from(target).wrapping_sub(i128::from(after_rel32));
+    let rel = rel_from(after_rel32, target);
     let rel32 = i32::try_from(rel).map_err(|_| JumpEncodeError::OutOfRange {
         from: source_ip,
         to: target,
@@ -1579,7 +1586,7 @@ pub fn encode_call_rel32(
     target: u64,
 ) -> std::result::Result<Vec<u8>, JumpEncodeError> {
     let after = source_ip.wrapping_add(5);
-    let rel = i128::from(target).wrapping_sub(i128::from(after));
+    let rel = rel_from(after, target);
     let rel32 = i32::try_from(rel).map_err(|_| JumpEncodeError::OutOfRange {
         from: source_ip,
         to: target,
@@ -1595,7 +1602,7 @@ pub fn encode_call_rel32(
 pub fn encoded_jcc_size(source_ip: u64, target: u64, wide: bool) -> usize {
     if !wide {
         let after_rel8 = source_ip.wrapping_add(2);
-        let rel8 = i128::from(target).wrapping_sub(i128::from(after_rel8));
+        let rel8 = rel_from(after_rel8, target);
         if (-128..=127).contains(&rel8) {
             return 2;
         }

@@ -187,10 +187,11 @@ fn pe_optional_header_sized_for_pe32_plus_but_marked_pe32() {
 }
 
 #[test]
-fn pe_function_that_does_not_compile_back_is_kept_as_bytes() {
-    // A function whose bytes the x86 codec can't re-encode: the entry
-    // point's first instruction patched to a `call rel32` whose target
-    // wraps around the 32-bit address space.
+fn pe_call_wrapping_around_the_address_space_compiles_back() {
+    // The entry point's first instruction patched to a `call rel32`
+    // whose target wraps around the 32-bit address space. Its function
+    // used to be kept as bytes, the codec unable to encode that call
+    // back; now it lifts and compiles back.
     let mut bytes = fixture("sqrt-mingw15-O0.exe");
     let pe = univdreams::format::pe::PeFile::parse(&bytes).expect("parse PE");
     let entry = pe
@@ -200,7 +201,7 @@ fn pe_function_that_does_not_compile_back_is_kept_as_bytes() {
     let pe = univdreams::format::pe::PeFile::parse(&bytes).expect("parse PE");
     let v = univdreams::translate::decompile::decompile_pe_verified(&pe);
     assert!(v.opaque.is_none(), "{:?}", v.opaque);
-    assert!(!v.raw_functions.is_empty(), "the patched function lifted");
+    assert!(v.raw_functions.is_empty(), "{:?}", v.raw_functions);
     let text = univdreams::ast::emit(&v.ast);
     let rebuilt =
         univdreams::translate::compile::lower_to_pe(&parse(&text).expect("parse")).expect("lower");

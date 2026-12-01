@@ -143,3 +143,19 @@ fn a_ret_right_after_another_isnt_left_to_regenerate() {
     assert_round_trips(Bitness::Bits32, &[0x77, 0x01, 0xc3, 0xc3], 0x1000);
     assert_round_trips(Bitness::Bits32, &[0x77, 0x02, 0xc3, 0xc3, 0xc3], 0x1000);
 }
+
+#[test]
+fn branch_targets_wrap_around_the_address_space() {
+    // `call` / `jmp` back past address 0 land near the top: modulo
+    // 2^32 in 32-bit code, 2^64 in 64-bit. Encoding them back took
+    // the distance without the wrap, out of `rel32` range.
+    let bytes = [
+        0xe8, 0xfb, 0xdf, 0xff, 0xff, // call (0x1005 - 0x2000)
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x05, // je 0x100e
+        0xe9, 0xf2, 0xdf, 0xff, 0xff, // jmp (0x100e - 0x2000)
+        0xc3, // ret
+    ];
+    assert_round_trips(Bitness::Bits32, &bytes, 0x1000);
+    assert_round_trips(Bitness::Bits64, &bytes, 0x1000);
+}
