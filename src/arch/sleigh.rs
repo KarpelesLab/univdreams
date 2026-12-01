@@ -159,6 +159,8 @@ pub struct Language {
     initial_ctx: u128,
     /// The [`HALFSLOT`] context field, if the language has one.
     halfslot: Option<crate::sleigh::runtime::ContextField>,
+    /// Per constructor: whether its p-code branches.
+    branches: Vec<bool>,
 }
 
 /// Context field that univdreams' own specs (M32R) use for "this
@@ -228,11 +230,33 @@ fn compile(id: &str) -> Result<Language, String> {
         }
     }
     let halfslot = sleigh.get_context_field(HALFSLOT);
+    let branches = sleigh
+        .constructors
+        .iter()
+        .map(|c| {
+            let (lo, hi) = c.semantics;
+            sleigh
+                .semantics
+                .get(lo as usize..hi as usize)
+                .unwrap_or_default()
+                .iter()
+                .any(|a| {
+                    matches!(
+                        a,
+                        crate::sleigh::runtime::semantics::SemanticAction::Op {
+                            op: crate::sleigh::pcode::Op::Branch(_),
+                            ..
+                        }
+                    )
+                })
+        })
+        .collect();
     Ok(Language {
         def,
         sleigh,
         initial_ctx,
         halfslot,
+        branches,
     })
 }
 
@@ -252,11 +276,19 @@ impl Language {
         self.def.processor == "Hexagon"
     }
 
+    /// Whether code addresses count bytes: false for word-addressed code
+    /// (AVR, PIC), whose branch targets aren't byte addresses.
+    #[must_use]
+    pub fn byte_addressed(&self) -> bool {
+        self.sleigh.default_space_word_size <= 1
+    }
+
     /// A disassembler starting from the language's initial context.
     #[must_use]
     pub fn disassembler(&self) -> Disassembler<'_> {
         Disassembler {
             lang: self,
+            visited: Vec::new(),
             runtime: Runtime::new_with_config(&RuntimeConfig {
                 context: self.initial_ctx,
                 ignore_delay_slots: true,
@@ -266,10 +298,24 @@ impl Language {
     }
 }
 
+/// Where an instruction sends execution, from its p-code.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Flow {
+    /// The constant address a `CALL` goes to.
+    pub call: Option<u64>,
+    /// The constant address a branch (conditional or not) goes to.
+    pub jump: Option<u64>,
+    /// Execution never goes on to the next instruction: an
+    /// unconditional jump or return.
+    pub ends: bool,
+}
+
 /// Decodes instructions one at a time.
 pub struct Disassembler<'a> {
     lang: &'a Language,
     runtime: Runtime,
+    /// The constructors of the last instruction, for [`Self::flow`].
+    visited: Vec<u32>,
 }
 
 impl std::fmt::Debug for Disassembler<'_> {
@@ -332,6 +378,57 @@ impl Disassembler<'_> {
         let text = self.runtime.disasm(sleigh)?.trim_end().to_string();
         Some((len, text))
     }
+
+    /// The [`Flow`] of the instruction [`Self::decode`] last decoded,
+    /// from its p-code; the default if it doesn't lift.
+    pub fn flow(&mut self) -> Flow {
+        use crate::sleigh::pcode::{BranchHint, Op, Value};
+        let mut flow = Flow::default();
+        // Lifting costs: only instructions whose p-code branches are.
+        self.visited.clear();
+        self.runtime
+            .get_instruction()
+            .root(&self.lang.sleigh)
+            .append_visited_constructors(&mut self.visited);
+        let branches = &self.lang.branches;
+        if !self
+            .visited
+            .iter()
+            .any(|&c| branches.get(c as usize).copied().unwrap_or(true))
+        {
+            return flow;
+        }
+        let Ok(block) = self.runtime.lift(&self.lang.sleigh) else {
+            return flow;
+        };
+        let mut conditional = false;
+        let mut unconditional = false;
+        for insn in &block.instructions {
+            match insn.op {
+                Op::Branch(hint) => {
+                    let [cond, target] = insn.inputs.get();
+                    let always = matches!(cond, Value::Const(c, _) if c != 0);
+                    if let Value::Const(to, _) = target {
+                        match hint {
+                            BranchHint::Call => flow.call = flow.call.or(Some(to)),
+                            _ => flow.jump = flow.jump.or(Some(to)),
+                        }
+                    }
+                    if hint != BranchHint::Call {
+                        if always {
+                            unconditional = true;
+                        } else {
+                            conditional = true;
+                        }
+                    }
+                }
+                Op::PcodeBranch(_) => conditional = true,
+                _ => {}
+            }
+        }
+        flow.ends = unconditional && !conditional;
+        flow
+    }
 }
 
 #[cfg(test)]
@@ -362,6 +459,60 @@ mod tests {
         let (len, text) = d.decode(&code[4..], 0x1004).unwrap();
         assert_eq!(len, 4);
         assert_eq!(text, "bx lr");
+        assert!(d.flow().ends);
+    }
+
+    #[test]
+    fn flow_from_pcode() {
+        // ARM: bl 0x2000 ; bne 0x1000 ; b 0x1000
+        let arm = language("ARM:LE:32:v8").unwrap();
+        let mut d = arm.disassembler();
+        let check = |d: &mut Disassembler<'_>, code: &[u8], at: u64, want: Flow| {
+            d.decode(code, at).unwrap();
+            assert_eq!(d.flow(), want, "{code:02x?}");
+        };
+        let call = |to| Flow {
+            call: Some(to),
+            ..Flow::default()
+        };
+        check(&mut d, &[0xfe, 0x03, 0x00, 0xeb], 0x1000, call(0x2000));
+        let jump = |to, ends| Flow {
+            jump: Some(to),
+            ends,
+            ..Flow::default()
+        };
+        check(
+            &mut d,
+            &[0xfe, 0xff, 0xff, 0x1a],
+            0x1000,
+            jump(0x1000, false),
+        );
+        check(
+            &mut d,
+            &[0xfe, 0xff, 0xff, 0xea],
+            0x1000,
+            jump(0x1000, true),
+        );
+        // MIPS: jal 0x400100 (its delay slot decodes on its own)
+        let mips = language("MIPS:BE:32:default").unwrap();
+        let mut d = mips.disassembler();
+        check(
+            &mut d,
+            &[0x0c, 0x10, 0x00, 0x40],
+            0x40_0000,
+            call(0x40_0100),
+        );
+        // jr ra
+        d.decode(&[0x03, 0xe0, 0x00, 0x08], 0x40_0000).unwrap();
+        assert!(d.flow().ends);
+        // SH-4: bsr (disp 0x10 words) ; rts
+        let sh = language("SuperH4:BE:32:default").unwrap();
+        let mut d = sh.disassembler();
+        check(&mut d, &[0xb0, 0x10], 0x1000, call(0x1024));
+        d.decode(&[0x00, 0x0b], 0x1000).unwrap();
+        assert!(d.flow().ends);
+        assert!(arm.byte_addressed());
+        assert!(!language("avr8:LE:16:extended").unwrap().byte_addressed());
     }
 
     #[test]

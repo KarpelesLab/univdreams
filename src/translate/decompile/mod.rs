@@ -79,22 +79,123 @@ use crate::format::elf::{
     Shdr64,
 };
 
-/// The code of executable section `idx`, disassembled with SLEIGH
-/// `language`; ARM's mapping symbols pick Thumb, ARM and data.
-fn sleigh_section(
+/// The modes SLEIGH decodes executable section `idx` (or a segment, for
+/// `None`) at `addr` in: ARM's mapping symbols pick Thumb, ARM and data.
+fn sleigh_modes(
     elf: &Elf64File,
-    language: &str,
     arm_mapping: &[(usize, u64, crate::analysis::ArmMapping)],
     idx: Option<usize>,
     addr: u64,
-    data: &[u8],
-) -> Option<Vec<Item>> {
+) -> Vec<(u64, sleigh::Mode)> {
     let mut modes = idx.map_or_else(Vec::new, |idx| sleigh::arm_modes(arm_mapping, idx));
     // No symbols at all: an odd entry point means Thumb code.
     if arm_mapping.is_empty() && elf.ehdr.e_machine == EM_ARM && elf.ehdr.e_entry & 1 == 1 {
         modes.push((addr, sleigh::Mode::Context("TMode", 1)));
     }
-    sleigh::code_items_with(language, addr, data, &modes)
+    modes
+}
+
+/// `e_type` of a relocatable object.
+const ET_REL: u16 = 1;
+
+/// Functions of an ELF known before disassembly: its function symbols
+/// and its entry point (`_start` unless a symbol names it).
+fn sleigh_known(elf: &Elf64File) -> sleigh::Known {
+    const EM_MIPS: u16 = 8;
+    const EM_MIPS_RS3_LE: u16 = 10;
+    let mut known = sleigh::Known::new();
+    // ARM and MIPS mark Thumb and MIPS16 code with the low bit.
+    let mask = if matches!(elf.ehdr.e_machine, EM_ARM | EM_MIPS | EM_MIPS_RS3_LE) {
+        !1
+    } else {
+        !0
+    };
+    for f in crate::analysis::discover_from_symbol_tables(elf).unwrap_or_default() {
+        known.entry(f.addr.0 & mask).or_insert(f.name);
+    }
+    if elf.ehdr.e_entry != 0 {
+        known
+            .entry(elf.ehdr.e_entry & mask)
+            .or_insert_with(|| "_start".into());
+    }
+    known
+}
+
+/// One range of code for [`sleigh_parts`]: address, bytes, modes.
+type SleighPart<'a> = (u64, &'a [u8], Vec<(u64, sleigh::Mode)>);
+
+/// Code disassembled with SLEIGH `language`: each part's items, `None`
+/// where the engine can't. Functions start at the `known` ones and, if
+/// `calls`, at call targets found across all parts, so a call from one
+/// names a function in another.
+fn sleigh_parts(
+    language: &str,
+    known: &sleigh::Known,
+    parts: &[SleighPart<'_>],
+    calls: bool,
+) -> Vec<Option<Vec<Item>>> {
+    let codes: Vec<Option<sleigh::Code>> = parts
+        .iter()
+        .map(|(addr, data, modes)| sleigh::disassemble(language, *addr, data, modes, known))
+        .collect();
+    let names = if calls {
+        let all: Vec<&sleigh::Code> = codes.iter().flatten().collect();
+        sleigh::functions(&all, known)
+    } else {
+        known.clone()
+    };
+    codes
+        .into_iter()
+        .map(|code| Some(code?.into_items(&names)))
+        .collect()
+}
+
+/// The executable sections of `elf` disassembled with SLEIGH
+/// `language`, by section index.
+fn sleigh_sections(
+    elf: &Elf64File,
+    language: &str,
+    arm_mapping: &[(usize, u64, crate::analysis::ArmMapping)],
+) -> HashMap<usize, Vec<Item>> {
+    let mut idxs = Vec::new();
+    let mut parts = Vec::new();
+    for (idx, sh, data) in elf.sections() {
+        if section_is_emittable(sh) && sh.sh_flags & SHF_EXECINSTR != 0 && !data.is_empty() {
+            idxs.push(idx);
+            let modes = sleigh_modes(elf, arm_mapping, Some(idx), sh.sh_addr);
+            parts.push((sh.sh_addr, data, modes));
+        }
+    }
+    // An object's calls hold relocation placeholders, not targets.
+    let calls = elf.ehdr.e_type != ET_REL;
+    let mut ranges: Vec<(u64, u64)> = parts
+        .iter()
+        .map(|(addr, data, _)| (*addr, addr.saturating_add(data.len() as u64)))
+        .collect();
+    ranges.sort_unstable();
+    let items = if !calls && ranges.windows(2).any(|w| w[1].0 < w[0].1) {
+        // An object's sections sharing addresses (not laid out): each
+        // on its own, as nothing tells their symbols apart. (A linked
+        // image's overlays share addresses too, but its symbols are
+        // addresses all the same.)
+        parts
+            .iter()
+            .flat_map(|part| {
+                sleigh_parts(
+                    language,
+                    &sleigh::Known::new(),
+                    std::slice::from_ref(part),
+                    calls,
+                )
+            })
+            .collect()
+    } else {
+        sleigh_parts(language, &sleigh_known(elf), &parts, calls)
+    };
+    idxs.into_iter()
+        .zip(items)
+        .filter_map(|(idx, items)| Some((idx, items?)))
+        .collect()
 }
 
 /// An ELF without section headers: its executable segments' bytes as
@@ -108,7 +209,7 @@ fn segment_code(
         return (Vec::new(), Vec::new());
     };
     let code = build_module::code_padding(elf);
-    let mut items = Vec::new();
+    let mut found = Vec::new();
     for c in &code {
         // `code_padding` cut each part out of one padding region.
         let Some(data) = elf.padding().iter().find_map(|(off, bytes)| {
@@ -117,18 +218,27 @@ fn segment_code(
         }) else {
             continue;
         };
-        let body = sleigh_section(elf, language, &[], None, c.addr, data).unwrap_or_else(|| {
-            vec![Item::Raw {
-                addr: c.addr,
-                bytes: data.to_vec(),
-            }]
-        });
-        items.push(Item::Section {
+        found.push((c, data));
+    }
+    let parts: Vec<SleighPart<'_>> = found
+        .iter()
+        .map(|&(c, data)| (c.addr, data, sleigh_modes(elf, &[], None, c.addr)))
+        .collect();
+    let bodies = sleigh_parts(language, &sleigh_known(elf), &parts, true);
+    let items = found
+        .iter()
+        .zip(bodies)
+        .map(|(&(c, data), body)| Item::Section {
             name: c.name.clone(),
             addr: c.addr,
-            items: body,
-        });
-    }
+            items: body.unwrap_or_else(|| {
+                vec![Item::Raw {
+                    addr: c.addr,
+                    bytes: data.to_vec(),
+                }]
+            }),
+        })
+        .collect();
     (code, items)
 }
 
@@ -299,6 +409,10 @@ fn decompile_arch(elf: &Elf64File, arch: Arch, options: &Options) -> Result<UdFi
         _ => HashMap::new(),
     };
 
+    let mut sleigh_code = sleigh_language
+        .map(|lang| sleigh_sections(elf, lang, &arm_mapping))
+        .unwrap_or_default();
+
     let mut items = Vec::new();
     if object.is_some() {
         items.push(Item::Comment(
@@ -331,10 +445,7 @@ fn decompile_arch(elf: &Elf64File, arch: Arch, options: &Options) -> Result<UdFi
         let name = elf
             .section_name(idx)
             .map_or_else(|| format!("section{idx}"), str::to_string);
-        let sleigh_code = sleigh_language
-            .filter(|_| sh.sh_flags & SHF_EXECINSTR != 0 && !data.is_empty())
-            .and_then(|lang| sleigh_section(elf, lang, &arm_mapping, Some(idx), sh.sh_addr, data));
-        let mut section_items = match sleigh_code {
+        let mut section_items = match sleigh_code.remove(&idx) {
             Some(items) => items,
             None => build_section_items(
                 elf,

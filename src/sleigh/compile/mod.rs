@@ -45,6 +45,10 @@ pub fn build_inner(mut parser: Parser, verbose: bool) -> Result<SleighData, Stri
         .default_space
         .map(|i| symbols.spaces[i as usize].size)
         .unwrap_or(8);
+    // univdreams: kept so callers can tell byte- from word-addressed code.
+    ctx.data.default_space_word_size = symbols
+        .default_space
+        .map_or(0, |i| symbols.spaces[i as usize].word_size);
 
     for entry in &symbols.context_fields {
         let name_str = symbols.parser.get_ident_str(entry.name);

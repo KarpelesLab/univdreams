@@ -6,12 +6,14 @@
 //! says; bytes that don't decode become `@asm(".byte 0xNN", [0xNN])`.
 //! A Hexagon packet is one `@asm("{ a ; b }", [bytes])`.
 //! A little-endian M32R word is one `@asm("a -> b", [bytes])`.
-//! Code is split into `code_<addr>` blocks of at most 512
-//! instructions, since nothing yet says where functions start.
+//! Code is split into functions at symbols, entry points and the
+//! targets of direct calls the p-code shows ([`functions`]), and direct
+//! branches to them name them; code before the first is split into
+//! `code_<addr>` blocks of at most 512 instructions.
 
 use crate::ast::{FnDecl, Item, Stmt};
 
-/// Instructions per emitted block.
+/// Instructions per block of code before any function.
 const BLOCK: usize = 512;
 
 /// The language id of IA-64 (Itanium), which a hand-written bundle
@@ -191,65 +193,129 @@ pub fn arm_modes(
         .collect()
 }
 
-/// `bytes`, loaded at `addr`, disassembled with `language` as blocks of
-/// pinned instructions. `None` if the language isn't available.
+/// Functions known before disassembly (symbols, entry points), by
+/// address. Instructions are decoded so that none runs across one.
+pub type Known = std::collections::BTreeMap<u64, String>;
+
+/// `bytes`, loaded at `addr`, disassembled with `language` as functions
+/// of pinned instructions. `None` if the language isn't available.
 #[must_use]
 pub fn code_items(language: &str, addr: u64, bytes: &[u8]) -> Option<Vec<Item>> {
-    code_items_with(language, addr, bytes, &[])
+    code_items_with(language, addr, bytes, &[], &Known::new())
 }
 
 /// [`code_items`], switching [`Mode`] at each of `modes`' addresses
-/// (sorted); no instruction runs across one.
+/// (sorted); no instruction runs across one. Functions start at the
+/// `known` ones and at the targets of direct calls ([`functions`]).
 #[must_use]
 pub fn code_items_with(
     language: &str,
     addr: u64,
     bytes: &[u8],
     modes: &[(u64, Mode)],
+    known: &Known,
 ) -> Option<Vec<Item>> {
+    let code = disassemble(language, addr, bytes, modes, known)?;
+    let names = functions(&[&code], known);
+    Some(code.into_items(&names))
+}
+
+/// A range of bytes disassembled: one statement per instruction (or
+/// undecodable bytes), with what's needed to split it into functions.
+#[derive(Debug, Default)]
+pub struct Code {
+    addr: u64,
+    /// The statements, [`CHUNK`] to a vector: splitting into functions
+    /// frees each as it's used up, rather than holding all to the end.
+    stmts: Vec<Vec<Stmt>>,
+    /// Where each statement starts, from `addr`.
+    offsets: Vec<u32>,
+    /// Per statement: [`DECODED`], [`ENDS`], [`NOP`].
+    flags: Vec<u8>,
+    /// `(statement, target, is a call)` of every direct branch.
+    branches: Vec<(u32, u64, bool)>,
+}
+
+/// Statements per vector of [`Code::stmts`].
+const CHUNK: usize = 4096;
+
+/// The statement is an instruction (not data or undecodable bytes).
+const DECODED: u8 = 1;
+/// Execution doesn't go on past the instruction.
+const ENDS: u8 = 2;
+/// The instruction is a `nop`.
+const NOP: u8 = 4;
+
+/// `bytes` at `addr` disassembled with `language`, switching [`Mode`] at
+/// `modes`' addresses and starting an instruction at each `known`
+/// function. `None` if the language isn't available, or the engine
+/// fails on these bytes.
+#[must_use]
+pub fn disassemble(
+    language: &str,
+    addr: u64,
+    bytes: &[u8],
+    modes: &[(u64, Mode)],
+    known: &Known,
+) -> Option<Code> {
     if language == IA64 {
-        return Some(bundles(addr, bytes));
+        u32::try_from(bytes.len()).ok()?;
+        return Some(bundles(addr, bytes, known));
     }
     #[cfg(feature = "sleigh")]
     if language == M32R_LE {
-        return std::panic::catch_unwind(|| m32r_le_words(addr, bytes))
+        return std::panic::catch_unwind(|| m32r_le_words(addr, bytes, known))
             .ok()
             .flatten();
     }
     #[cfg(feature = "sleigh")]
     {
+        // Offsets are kept as `u32`.
+        u32::try_from(bytes.len()).ok()?;
         let lang = crate::arch::sleigh::language(language).ok()?;
+        let starts: Vec<u64> = known
+            .range(addr..addr.saturating_add(bytes.len() as u64))
+            .map(|(&at, _)| at)
+            .collect();
         // The engine asserts on some encodings; keep the bytes then.
-        std::panic::catch_unwind(|| disassemble(&lang, addr, bytes, modes)).ok()
+        std::panic::catch_unwind(|| decode_all(&lang, addr, bytes, modes, &starts)).ok()
     }
     #[cfg(not(feature = "sleigh"))]
     {
-        let _ = (language, addr, bytes, modes);
+        let _ = (language, addr, bytes, modes, known);
         None
     }
 }
 
 #[cfg(feature = "sleigh")]
-fn disassemble(
+#[allow(clippy::cast_possible_truncation)] // offsets fit: checked by the caller
+fn decode_all(
     lang: &crate::arch::sleigh::Language,
     addr: u64,
     bytes: &[u8],
     modes: &[(u64, Mode)],
-) -> Vec<Item> {
+    starts: &[u64],
+) -> Code {
     let mut d = lang.disassembler();
-    let mut items = Vec::new();
-    let mut body = Vec::new();
-    let mut start = addr;
+    let mut code = Code {
+        addr,
+        ..Code::default()
+    };
+    // Word-addressed code's branch targets aren't byte addresses.
+    let flow = lang.byte_addressed();
     let mut off = 0usize;
     let mut next_mode = 0;
+    let mut next_start = 0;
     let mut data = false;
     // The shortest instruction decoded so far: bytes that don't decode
     // are skipped up to the next multiple of it (and of the spec's
     // alignment), so fixed-width code (ARM, MIPS) stays in step.
     let mut shortest = usize::MAX;
-    // Hexagon: the instructions of the packet read so far.
+    // Hexagon: the words of the packet read so far.
     let packets = lang.has_packets();
-    let mut packet: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut packet: Vec<Word> = Vec::new();
+    let limit =
+        |from: u64| usize::try_from(from - addr).map_or(bytes.len(), |o| o.min(bytes.len()));
     while off < bytes.len() {
         let at = addr + off as u64;
         while let Some(&(_, mode)) = modes.get(next_mode).filter(|&&(from, _)| from <= at) {
@@ -262,34 +328,43 @@ fn disassemble(
             }
             next_mode += 1;
         }
-        // Up to the next mode change.
-        let end = modes.get(next_mode).map_or(bytes.len(), |&(from, _)| {
-            usize::try_from(from - addr).map_or(bytes.len(), |o| o.min(bytes.len()))
-        });
-        if body.len() >= BLOCK && packet.is_empty() {
-            items.push(block(start, std::mem::take(&mut body)));
-            start = at;
+        while starts.get(next_start).is_some_and(|&s| s <= at) {
+            next_start += 1;
         }
+        // Up to the next mode change or function.
+        let end = modes
+            .get(next_mode)
+            .map_or(bytes.len(), |&(from, _)| limit(from))
+            .min(starts.get(next_start).map_or(bytes.len(), |&s| limit(s)));
         if data {
-            flush_partial(&mut packet, &mut body);
+            code.flush_partial(&mut packet);
             let chunk = &bytes[off..end.min(off + 4)];
-            let text: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
-            body.push(Stmt::asm(
-                format!(".byte {}", text.join(", ")),
-                chunk.to_vec(),
-            ));
+            code.push(off, byte_stmt(chunk), 0, None);
             off += chunk.len();
             continue;
         }
         if let Some((len, text)) = d.decode(&bytes[off..end], at) {
+            let mut flags = DECODED;
+            let mut branch = None;
+            if flow {
+                let f = d.flow();
+                branch = f.call.map(|to| (to, true)).or(f.jump.map(|to| (to, false)));
+                if f.ends {
+                    flags |= ENDS;
+                }
+            }
+            if text == "nop" {
+                flags |= NOP;
+            }
             let insn = &bytes[off..off + len];
             if packets {
-                packet.push((text, insn.to_vec()));
-                if d.ends_packet(insn) {
-                    body.push(packet_stmt(std::mem::take(&mut packet)));
+                let ends = d.ends_packet(insn);
+                packet.push((off, Stmt::asm(text, insn.to_vec()), flags, branch));
+                if ends {
+                    code.push_packet(std::mem::take(&mut packet));
                 }
             } else {
-                body.push(Stmt::asm(text, insn.to_vec()));
+                code.push(off, Stmt::asm(text, insn.to_vec()), flags, branch);
             }
             off += len;
             shortest = shortest.min(len);
@@ -297,7 +372,7 @@ fn disassemble(
             // A packet cut short: its words on their own, and the next
             // word starts a packet.
             if packets {
-                flush_partial(&mut packet, &mut body);
+                code.flush_partial(&mut packet);
                 d.reset();
             }
             let step =
@@ -305,133 +380,365 @@ fn disassemble(
                     .max(if shortest == usize::MAX { 1 } else { shortest }) as u64;
             let next = (at / step + 1) * step;
             let skip = usize::try_from(next - at).map_or(1, |n| n.min(end - off).max(1));
-            let chunk = &bytes[off..off + skip];
-            let text: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
-            body.push(Stmt::asm(
-                format!(".byte {}", text.join(", ")),
-                chunk.to_vec(),
-            ));
+            code.push(off, byte_stmt(&bytes[off..off + skip]), 0, None);
             off += skip;
         }
     }
-    flush_partial(&mut packet, &mut body);
-    if !body.is_empty() {
-        items.push(block(start, body));
-    }
-    items
+    code.flush_partial(&mut packet);
+    code
 }
 
-/// A whole packet (Hexagon) as one statement, `{ a ; b }`, its words'
-/// bytes pinned together.
 #[cfg(feature = "sleigh")]
-fn packet_stmt(packet: Vec<(String, Vec<u8>)>) -> Stmt {
-    let mut text = String::from("{ ");
-    let mut bytes = Vec::with_capacity(packet.len() * 4);
-    for (i, (t, b)) in packet.into_iter().enumerate() {
-        if i > 0 {
-            text.push_str(" ; ");
+fn byte_stmt(chunk: &[u8]) -> Stmt {
+    let text: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
+    Stmt::asm(format!(".byte {}", text.join(", ")), chunk.to_vec())
+}
+
+/// A direct branch: `(target, is a call)`.
+type Branch = Option<(u64, bool)>;
+
+/// One word of a packet read so far: offset, statement, flags, branch.
+#[cfg(feature = "sleigh")]
+type Word = (usize, Stmt, u8, Branch);
+
+impl Code {
+    /// Add the statement at offset `off`, with its flags and direct
+    /// branch `(target, is a call)`.
+    #[allow(clippy::cast_possible_truncation)] // offsets fit: checked by `disassemble`
+    fn push(&mut self, off: usize, stmt: Stmt, flags: u8, branch: Branch) {
+        if let Some((to, call)) = branch {
+            self.branches.push((self.offsets.len() as u32, to, call));
         }
-        text.push_str(&t);
-        bytes.extend_from_slice(&b);
+        self.offsets.push(off as u32);
+        match self.stmts.last_mut() {
+            Some(chunk) if chunk.len() < CHUNK => chunk.push(stmt),
+            _ => {
+                let mut chunk = Vec::with_capacity(CHUNK);
+                chunk.push(stmt);
+                self.stmts.push(chunk);
+            }
+        }
+        self.flags.push(flags);
     }
-    text.push_str(" }");
-    Stmt::asm(text, bytes)
+
+    /// A whole packet (Hexagon) as one statement, `{ a ; b }`, its
+    /// words' bytes pinned together: it ends the flow if one does, and
+    /// branches where the first call (or else branch) of its goes.
+    #[cfg(feature = "sleigh")]
+    fn push_packet(&mut self, packet: Vec<Word>) {
+        let Some(&(off, ..)) = packet.first() else {
+            return;
+        };
+        let mut text = String::from("{ ");
+        let mut bytes = Vec::with_capacity(packet.len() * 4);
+        let mut flags = DECODED;
+        let (mut call, mut jump) = (None, None);
+        for (i, (_, stmt, f, branch)) in packet.into_iter().enumerate() {
+            if i > 0 {
+                text.push_str(" ; ");
+            }
+            if let Stmt::Asm { text: t, bytes: b } = stmt {
+                text.push_str(&t);
+                bytes.extend_from_slice(&b);
+            }
+            flags |= f & ENDS;
+            match branch {
+                Some(b @ (_, true)) => call = call.or(Some(b)),
+                Some(b) => jump = jump.or(Some(b)),
+                None => {}
+            }
+        }
+        text.push_str(" }");
+        self.push(off, Stmt::asm(text, bytes), flags, call.or(jump));
+    }
+
+    /// The words of a packet that doesn't end where it should, each on
+    /// its own.
+    #[cfg(feature = "sleigh")]
+    fn flush_partial(&mut self, packet: &mut Vec<Word>) {
+        for (off, stmt, flags, branch) in packet.drain(..) {
+            self.push(off, stmt, flags, branch);
+        }
+    }
+
+    /// The statement starting at `at`, if one does and it's an
+    /// instruction.
+    fn instruction_at(&self, at: u64) -> Option<usize> {
+        let off = u32::try_from(at.checked_sub(self.addr)?).ok()?;
+        let i = self.offsets.binary_search(&off).ok()?;
+        (self.flags[i] & DECODED != 0).then_some(i)
+    }
+
+    /// Whether statement `i` looks like the start of a function: the
+    /// first, or after code that doesn't run on into it (a return or
+    /// jump, then maybe a delay slot, padding or `nop`s).
+    fn after_an_end(&self, i: usize) -> bool {
+        // Back over `nop`s.
+        let mut j = i;
+        while j > 0 && i - j < 64 && self.flags[j - 1] & (DECODED | NOP) == DECODED | NOP {
+            j -= 1;
+        }
+        if j == 0 || self.flags[j - 1] & DECODED == 0 {
+            // The start, or after data or undecodable bytes.
+            return true;
+        }
+        // The last instruction before, or the one before its delay slot.
+        self.flags[j - 1] & ENDS != 0 || (j >= 2 && self.flags[j - 2] & ENDS != 0)
+    }
+
+    /// Split into functions: one per `names` address that starts a
+    /// statement here, named after it, with each direct branch to one
+    /// rendered with its name. Code before the first is kept as
+    /// `code_<addr>` blocks.
+    #[must_use]
+    pub fn into_items(self, names: &Known) -> Vec<Item> {
+        let Self {
+            addr,
+            mut stmts,
+            offsets,
+            branches,
+            ..
+        } = self;
+        // Name each branch's target.
+        for &(i, to, _) in &branches {
+            let i = i as usize;
+            let stmt = stmts.get_mut(i / CHUNK).and_then(|c| c.get_mut(i % CHUNK));
+            if let (Some(name), Some(Stmt::Asm { text, .. })) = (names.get(&to), stmt) {
+                *text = rename_target(text, to, &display_name(name, to));
+            }
+        }
+        let end = addr + offsets.last().map_or(0, |&o| u64::from(o)) + 1;
+        let mut cuts: Vec<(usize, u64, &str)> = names
+            .range(addr..end)
+            .filter_map(|(&at, name)| {
+                let off = u32::try_from(at - addr).ok()?;
+                Some((offsets.binary_search(&off).ok()?, at, name.as_str()))
+            })
+            .collect();
+        cuts.dedup_by_key(|&mut (i, _, _)| i);
+        let mut items = Vec::new();
+        let mut used = std::collections::HashSet::new();
+        let mut rest = stmts.into_iter().flatten();
+        let mut take = |n: usize| {
+            let mut body = Vec::with_capacity(n);
+            body.extend(rest.by_ref().take(n));
+            body
+        };
+        let first = cuts.first().map_or(offsets.len(), |&(i, _, _)| i);
+        let mut i = 0;
+        while i < first {
+            let n = BLOCK.min(first - i);
+            let start = addr + u64::from(offsets[i]);
+            items.push(function(format!("code_{start:x}"), start, take(n)));
+            i += n;
+        }
+        for (k, &(i, at, name)) in cuts.iter().enumerate() {
+            let next = cuts.get(k + 1).map_or(offsets.len(), |&(j, _, _)| j);
+            let mut name = display_name(name, at);
+            if !used.insert(name.clone()) {
+                name = format!("{name}_{at:x}");
+                used.insert(name.clone());
+            }
+            items.push(function(name, at, take(next - i)));
+        }
+        items
+    }
 }
 
-/// The words of a packet that doesn't end where it should, each on its
-/// own.
-#[cfg(feature = "sleigh")]
-fn flush_partial(packet: &mut Vec<(String, Vec<u8>)>, body: &mut Vec<Stmt>) {
-    body.extend(packet.drain(..).map(|(t, b)| Stmt::asm(t, b)));
+/// `name`, or `sub_<addr>` if it's empty.
+fn display_name(name: &str, at: u64) -> String {
+    if name.is_empty() {
+        format!("sub_{at:x}")
+    } else {
+        name.to_string()
+    }
 }
 
 /// IA-64 code: one `@asm` per 16-byte bundle. Bytes before the first
-/// bundle boundary, and bundles of a reserved template, stay `.byte`.
-fn bundles(addr: u64, bytes: &[u8]) -> Vec<Item> {
+/// bundle boundary, and bundles of a reserved template, stay `.byte`;
+/// so do bytes up to a `known` function off a bundle boundary.
+#[allow(clippy::cast_possible_truncation)] // offsets fit: checked by the caller
+fn bundles(addr: u64, bytes: &[u8], known: &Known) -> Code {
     let bytes_stmt = |chunk: &[u8]| {
         let text: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
         Stmt::asm(format!(".byte {}", text.join(", ")), chunk.to_vec())
     };
-    let mut items = Vec::new();
-    let mut body = Vec::new();
-    let mut start = addr;
+    let mut code = Code {
+        addr,
+        ..Code::default()
+    };
+    let starts: Vec<u64> = known
+        .range(addr..addr.saturating_add(bytes.len() as u64))
+        .map(|(&at, _)| at)
+        .collect();
+    let mut next_start = 0;
     let mut off = 0usize;
     while off < bytes.len() {
         let at = addr.wrapping_add(off as u64);
-        if body.len() >= BLOCK {
-            items.push(block(start, std::mem::take(&mut body)));
-            start = at;
+        while starts.get(next_start).is_some_and(|&s| s <= at) {
+            next_start += 1;
         }
         let to_boundary = usize::try_from(at.wrapping_neg() % 16).unwrap_or(0);
-        let take = if to_boundary > 0 { to_boundary } else { 16 };
+        let mut take = if to_boundary > 0 { to_boundary } else { 16 };
+        if let Some(&s) = starts.get(next_start) {
+            take = take.min(usize::try_from(s - at).unwrap_or(take));
+        }
         let chunk = &bytes[off..bytes.len().min(off + take)];
-        match crate::arch::ia64::decode_bundle(chunk, at).filter(|_| to_boundary == 0) {
-            Some(text) => body.push(Stmt::asm(text, chunk.to_vec())),
-            None => body.push(bytes_stmt(chunk)),
+        let whole = to_boundary == 0 && chunk.len() == 16;
+        match crate::arch::ia64::decode_bundle(chunk, at).filter(|_| whole) {
+            Some(text) => code.push(off, Stmt::asm(text, chunk.to_vec()), DECODED, None),
+            None => code.push(off, bytes_stmt(chunk), 0, None),
         }
         off += chunk.len();
     }
-    if !body.is_empty() {
-        items.push(block(start, body));
-    }
-    items
+    code
 }
 
 /// Little-endian M32R code ([`M32R_LE`]): one `@asm` per 32-bit word.
-/// Bytes before the first word boundary, a last partial word and words
-/// that don't decode stay `.byte`.
+/// Bytes before the first word boundary, a last partial word, words
+/// that don't decode and bytes up to a `known` function off a word
+/// boundary stay `.byte`.
 #[cfg(feature = "sleigh")]
-fn m32r_le_words(addr: u64, bytes: &[u8]) -> Option<Vec<Item>> {
+fn m32r_le_words(addr: u64, bytes: &[u8], known: &Known) -> Option<Code> {
+    u32::try_from(bytes.len()).ok()?;
     let lang = crate::arch::sleigh::language("M32R:BE:32:default").ok()?;
     let mut d = lang.disassembler();
-    let mut decode_word = |word: [u8; 4], at: u64| -> Option<String> {
-        match d.decode(&word, at)? {
-            (4, text) => Some(text),
-            (2, first) => {
-                let (n, second) = d.decode(&word[2..], at + 2)?;
-                let sep = if word[2] & 0x80 != 0 { "||" } else { "->" };
-                (n == 2).then(|| format!("{first} {sep} {second}"))
+    // A word's text, flags and direct branch.
+    let mut decode_word = |word: [u8; 4], at: u64| -> Option<(String, u8, Branch)> {
+        let mut flags = DECODED;
+        let mut branch = None;
+        let mut note = |d: &mut crate::arch::sleigh::Disassembler<'_>| {
+            let f = d.flow();
+            if f.ends {
+                flags |= ENDS;
             }
-            _ => None,
-        }
+            let b = f.call.map(|to| (to, true)).or(f.jump.map(|to| (to, false)));
+            // The first call, else the first branch.
+            let call = |x: Option<(u64, bool)>| x.is_some_and(|(_, c)| c);
+            if branch.is_none() || (call(b) && !call(branch)) {
+                branch = b.or(branch);
+            }
+        };
+        let text = match d.decode(&word, at)? {
+            (4, text) => {
+                note(&mut d);
+                text
+            }
+            (2, first) => {
+                note(&mut d);
+                let (n, second) = d.decode(&word[2..], at + 2)?;
+                note(&mut d);
+                let sep = if word[2] & 0x80 != 0 { "||" } else { "->" };
+                (n == 2).then(|| format!("{first} {sep} {second}"))?
+            }
+            _ => return None,
+        };
+        Some((text, flags, branch))
     };
-    let mut items = Vec::new();
-    let mut body = Vec::new();
-    let mut start = addr;
+    let mut code = Code {
+        addr,
+        ..Code::default()
+    };
+    let starts: Vec<u64> = known
+        .range(addr..addr.saturating_add(bytes.len() as u64))
+        .map(|(&at, _)| at)
+        .collect();
+    let mut next_start = 0;
     let mut off = 0usize;
     while off < bytes.len() {
         let at = addr.wrapping_add(off as u64);
-        if body.len() >= BLOCK {
-            items.push(block(start, std::mem::take(&mut body)));
-            start = at;
+        while starts.get(next_start).is_some_and(|&s| s <= at) {
+            next_start += 1;
         }
         let to_boundary = usize::try_from(at.wrapping_neg() % 4).unwrap_or(0);
-        let take = if to_boundary > 0 { to_boundary } else { 4 };
+        let mut take = if to_boundary > 0 { to_boundary } else { 4 };
+        if let Some(&s) = starts.get(next_start) {
+            take = take.min(usize::try_from(s - at).unwrap_or(take));
+        }
         let chunk = &bytes[off..bytes.len().min(off + take)];
-        let text = <[u8; 4]>::try_from(chunk)
+        let decoded = <[u8; 4]>::try_from(chunk)
             .ok()
             .filter(|_| to_boundary == 0)
             .and_then(|mut word| {
                 word.reverse();
                 decode_word(word, at)
             });
-        let text = text.unwrap_or_else(|| {
-            let text: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
-            format!(".byte {}", text.join(", "))
-        });
-        body.push(Stmt::asm(text, chunk.to_vec()));
+        match decoded {
+            Some((text, flags, branch)) => {
+                code.push(off, Stmt::asm(text, chunk.to_vec()), flags, branch);
+            }
+            None => code.push(off, byte_stmt(chunk), 0, None),
+        }
         off += chunk.len();
     }
-    if !body.is_empty() {
-        items.push(block(start, body));
-    }
-    Some(items)
+    Some(code)
 }
 
-fn block(addr: u64, body: Vec<Stmt>) -> Item {
+/// Where functions start in `codes`: the `known` ones, and the targets
+/// of direct calls that start an instruction and either are called
+/// from two places or more, or follow code that doesn't run on into
+/// them (so a "call" decoded from data doesn't cut a function in two).
+/// Those are named `sub_<addr>`.
+#[must_use]
+pub fn functions(codes: &[&Code], known: &Known) -> Known {
+    let mut calls: Vec<u64> = codes
+        .iter()
+        .flat_map(|c| c.branches.iter().filter(|b| b.2).map(|b| b.1))
+        .collect();
+    calls.sort_unstable();
+    let mut out = known.clone();
+    let mut i = 0;
+    while i < calls.len() {
+        let to = calls[i];
+        let mut j = i;
+        while j < calls.len() && calls[j] == to {
+            j += 1;
+        }
+        let callers = j - i;
+        i = j;
+        if out.contains_key(&to) {
+            continue;
+        }
+        let Some((code, at)) = codes.iter().find_map(|c| Some((c, c.instruction_at(to)?))) else {
+            continue;
+        };
+        if callers >= 2 || code.after_an_end(at) {
+            out.insert(to, format!("sub_{to:x}"));
+        }
+    }
+    out
+}
+
+/// `text` with each hex number equal to `to` replaced by `name`.
+fn rename_target(text: &str, to: u64, name: &str) -> String {
+    let mut out = String::with_capacity(text.len() + name.len());
+    let mut rest = text;
+    while let Some(p) = rest.find("0x") {
+        let (before, hex) = rest.split_at(p);
+        let digits = hex[2..]
+            .find(|c: char| !c.is_ascii_hexdigit())
+            .unwrap_or(hex.len() - 2);
+        let word_start = before
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        out.push_str(before);
+        if word_start && digits > 0 && u64::from_str_radix(&hex[2..2 + digits], 16).ok() == Some(to)
+        {
+            out.push_str(name);
+        } else {
+            out.push_str(&hex[..2 + digits]);
+        }
+        rest = &hex[2 + digits..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn function(name: String, addr: u64, body: Vec<Stmt>) -> Item {
     Item::Function(FnDecl {
         addr: Some(addr),
-        name: format!("code_{addr:x}"),
+        name,
         attrs: Vec::new(),
         signature: None,
         locals: Vec::new(),
@@ -518,6 +825,133 @@ mod tests {
         assert_eq!(named_language("m32rle"), Some(M32R_LE));
     }
 
+    #[test]
+    fn targets_are_renamed_as_words() {
+        assert_eq!(rename_target("bl 0x00008000", 0x8000, "f"), "bl f");
+        assert_eq!(rename_target("b 0x80001", 0x8000, "f"), "b 0x80001");
+        assert_eq!(rename_target("x r0x8000", 0x8000, "f"), "x r0x8000");
+        assert_eq!(rename_target("j 0x8000;0x8000", 0x8000, "f"), "j f;f");
+    }
+
+    /// The functions `code` splits into: (name, address, statements).
+    #[cfg(feature = "sleigh")]
+    fn split(language: &str, addr: u64, code: &[u8], known: &[(u64, &str)]) -> Vec<String> {
+        let known: Known = known.iter().map(|&(a, n)| (a, n.to_string())).collect();
+        code_items_with(language, addr, code, &[], &known)
+            .unwrap()
+            .into_iter()
+            .map(|item| {
+                let Item::Function(f) = item else {
+                    panic!("{item:?}")
+                };
+                let texts: Vec<String> = f
+                    .body
+                    .iter()
+                    .map(|s| match s {
+                        Stmt::Asm { text, .. } => text.clone(),
+                        other => format!("{other:?}"),
+                    })
+                    .collect();
+                format!("{}@{:x}: {}", f.name, f.addr.unwrap(), texts.join("; "))
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "sleigh")]
+    #[test]
+    fn calls_start_functions() {
+        let words = |ws: &[u32]| -> Vec<u8> { ws.iter().flat_map(|w| w.to_le_bytes()).collect() };
+        // main: bl 0x800c ; bx lr ; mov r0,#1 ; then f: mov r0,#2 ; bx lr
+        let code = words(&[
+            0xeb00_0001,
+            0xe12f_ff1e,
+            0xe3a0_0001,
+            0xe3a0_0002,
+            0xe12f_ff1e,
+        ]);
+        assert_eq!(
+            split("ARM:LE:32:v8", 0x8000, &code, &[(0x8000, "main")]),
+            [
+                "main@8000: bl sub_800c; bx lr; mov r0,#0x1",
+                "sub_800c@800c: mov r0,#0x2; bx lr",
+            ]
+        );
+        // No symbol: what comes before the first call target is a block.
+        // A lone call into code that runs on into its target doesn't
+        // start a function: bl 0x8008 lands after a `mov`.
+        let code = words(&[0xeb00_0000, 0xe3a0_0001, 0xe3a0_0002, 0xe12f_ff1e]);
+        assert_eq!(
+            split("ARM:LE:32:v8", 0x8000, &code, &[]),
+            ["code_8000@8000: bl 0x8008; mov r0,#0x1; mov r0,#0x2; bx lr"]
+        );
+        // Called twice, it does.
+        let code = words(&[0xeb00_0001, 0xeb00_0000, 0xe3a0_0001, 0xe3a0_0002]);
+        assert_eq!(
+            split("ARM:LE:32:v8", 0x8000, &code, &[]),
+            [
+                "code_8000@8000: bl sub_800c; bl sub_800c; mov r0,#0x1",
+                "sub_800c@800c: mov r0,#0x2",
+            ]
+        );
+        // SH-4, two symbols of the same name: the second gets its
+        // address appended.
+        let code = [0x00, 0x09, 0x00, 0x0b, 0x00, 0x09];
+        assert_eq!(
+            split(
+                "SuperH4:BE:32:default",
+                0x100,
+                &code,
+                &[(0x100, "f"), (0x102, "f")]
+            ),
+            ["f@100: nop", "f_102@102: rts; nop"]
+        );
+    }
+
+    #[test]
+    fn ia64_bundles_split_at_symbols() {
+        // Two bundles, a function each; a symbol off a bundle boundary
+        // leaves the bytes before it as `.byte`.
+        let known: Known = [(0x1000, "a".into()), (0x1010, "b".into())].into();
+        let items = code_items_with(IA64, 0x1000, &[0; 32], &[], &known).unwrap();
+        let names: Vec<(String, Option<u64>, usize)> = items
+            .iter()
+            .map(|i| match i {
+                Item::Function(f) => (f.name.clone(), f.addr, f.body.len()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [("a".into(), Some(0x1000), 1), ("b".into(), Some(0x1010), 1)]
+        );
+        let known: Known = [(0x1008, "c".into())].into();
+        let items = code_items_with(IA64, 0x1000, &[0; 32], &[], &known).unwrap();
+        let Item::Function(f) = &items[1] else {
+            panic!("{items:?}")
+        };
+        assert_eq!((f.name.as_str(), f.addr), ("c", Some(0x1008)));
+    }
+
+    #[cfg(feature = "sleigh")]
+    #[test]
+    fn mips_delay_slot_then_function() {
+        let words = |ws: &[u32]| -> Vec<u8> { ws.iter().flat_map(|w| w.to_be_bytes()).collect() };
+        // jal 0x400010 ; nop ; jr ra ; nop ; then: jr ra ; nop
+        let code = words(&[0x0c10_0004, 0, 0x03e0_0008, 0, 0x03e0_0008, 0]);
+        let got = split(
+            "MIPS:BE:32:default",
+            0x40_0000,
+            &code,
+            &[(0x40_0000, "_start")],
+        );
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got[0].starts_with("_start@400000: jal sub_400010"),
+            "{got:?}"
+        );
+        assert!(got[1].starts_with("sub_400010@400010: jr ra"), "{got:?}");
+    }
+
     /// The `@asm` texts of `bytes` disassembled with `language` at
     /// `addr`, after checking they compile back to `bytes`.
     #[cfg(feature = "sleigh")]
@@ -578,5 +1012,21 @@ mod tests {
                 "asr R14,R14,#0x2",
             ]
         );
+    }
+
+    #[cfg(feature = "sleigh")]
+    #[test]
+    fn hexagon_packet_calls_start_functions() {
+        // { call 0x1008 } ; { jumpr r31 } ; { jumpr r31 } ; { jumpr r31 }
+        // The packet after a return, called, starts a function.
+        let call = 0x5a00_c000u32 | (0x8 >> 2) << 1;
+        let jumpr = 0x529f_c000u32;
+        let bytes: Vec<u8> = [call, jumpr, jumpr, jumpr]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let got = split("Hexagon:LE:32:default", 0x1000, &bytes, &[]);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[1].starts_with("sub_1008@1008: { jumpr"), "{got:?}");
     }
 }

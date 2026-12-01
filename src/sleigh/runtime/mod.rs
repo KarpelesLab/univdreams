@@ -538,6 +538,9 @@ pub struct SleighData {
     pub debug_info: DebugInfo,
 
     pub default_space_size: u16,
+    /// univdreams: bytes per address unit of the default space (2 for
+    /// AVR's and PIC's word-addressed code), 0 if there is none.
+    pub default_space_word_size: u16,
     pub alignment: u16,
     pub big_endian: bool,
 }

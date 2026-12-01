@@ -147,6 +147,30 @@ fn arm_mapping_symbols_pick_thumb_arm_and_data() {
         text.contains("@asm(\".byte 0x68, 0x03, 0x9d, 0x36\""),
         "{text}"
     );
+    // One function per symbol.
+    for name in ["fn thumb_add()", "fn arm_mul()", "fn table()"] {
+        assert!(text.contains(name), "{name}\n{text}");
+    }
+}
+
+#[cfg(feature = "sleigh")]
+#[test]
+fn stripped_sleigh_code_splits_at_entry_and_call_targets() {
+    // arm-none-eabi-gcc -O1 -marm, linked and stripped (source next to
+    // it): `start` calls `other`, which calls `helper` twice.
+    let v = verified(&fixture("arm-calls-stripped-gcc-O1"));
+    assert!(v.opaque.is_none(), "{:?}", v.opaque);
+    let text = univdreams::ast::emit(&v.ast);
+    for want in [
+        "fn sub_8000()",
+        "fn sub_800c()",
+        "fn _start()",
+        "@asm(\"bl sub_8000\", [0xf9, 0xff, 0xff, 0xeb])",
+        "@asm(\"bl sub_800c\", [0xf1, 0xff, 0xff, 0xeb])",
+    ] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    assert!(!text.contains("fn code_"), "{text}");
 }
 
 #[test]

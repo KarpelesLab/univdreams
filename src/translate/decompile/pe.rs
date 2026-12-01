@@ -419,8 +419,21 @@ fn sleigh_section_items(
             )
         })
         .collect();
+    // Functions the entry point, exports and COFF symbols name; ARM
+    // marks Thumb code with the low bit.
+    let mask = if matches!(pe.coff.machine, 0x01c0 | 0x01c2 | 0x01c4) {
+        !1
+    } else {
+        !0
+    };
+    let known: crate::translate::decompile::sleigh::Known = group_functions_by_section(pe)
+        .remove(&sec_idx)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| ((pe.image_base + u64::from(f.rva)) & mask, f.name))
+        .collect();
     let mut items =
-        crate::translate::decompile::sleigh::code_items_with(language, va, data, &modes)?;
+        crate::translate::decompile::sleigh::code_items_with(language, va, data, &modes, &known)?;
     for item in &mut items {
         if let Item::Function(f) = item {
             f.addr = f.addr.map(|at| at - va + file_off as u64);
