@@ -73,6 +73,12 @@ pub fn build_ssa(f: &Function<DecodedInsn>, sp_delta_at: &HashMap<u64, i64>) -> 
     crate::ir::ssa::build_ssa(f, |i| insn_reads_writes(i, sp_delta_at))
 }
 
+thread_local! {
+    /// One per thread rather than one per instruction: it allocates.
+    static FACTORY: std::cell::RefCell<InstructionInfoFactory> =
+        std::cell::RefCell::new(InstructionInfoFactory::new());
+}
+
 /// Extract `(reads, writes)` for one x86 instruction.
 ///
 /// Uses iced's `InstructionInfoFactory` for register
@@ -92,23 +98,23 @@ pub fn insn_reads_writes(
     let i = &insn.iced;
     let sp = sp_delta_at.get(&i.ip()).copied();
     // Register accesses (explicit + implicit) via InstructionInfoFactory.
-    let mut factory = InstructionInfoFactory::new();
-    let info = factory.info(i);
-    for used in info.used_registers() {
-        let Some(name) = canonical_reg_name(used.register()) else {
-            continue;
-        };
-        let var = Var::Reg(name);
-        match used.access() {
-            OpAccess::Read | OpAccess::CondRead => push_unique(&mut reads, var),
-            OpAccess::Write | OpAccess::CondWrite => push_unique(&mut writes, var),
-            OpAccess::ReadWrite | OpAccess::ReadCondWrite => {
-                push_unique(&mut reads, var.clone());
-                push_unique(&mut writes, var);
+    FACTORY.with_borrow_mut(|factory| {
+        for used in factory.info(i).used_registers() {
+            let Some(name) = canonical_reg_name(used.register()) else {
+                continue;
+            };
+            let var = Var::Reg(name);
+            match used.access() {
+                OpAccess::Read | OpAccess::CondRead => push_unique(&mut reads, var),
+                OpAccess::Write | OpAccess::CondWrite => push_unique(&mut writes, var),
+                OpAccess::ReadWrite | OpAccess::ReadCondWrite => {
+                    push_unique(&mut reads, var.clone());
+                    push_unique(&mut writes, var);
+                }
+                _ => {}
             }
-            _ => {}
         }
-    }
+    });
     // Memory accesses: walk operands, classify reads vs
     // writes by operand position. We can't get per-operand
     // access flags in iced 1.x without the

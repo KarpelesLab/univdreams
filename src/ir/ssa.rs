@@ -193,16 +193,17 @@ where
     let mut use_set: Vec<HashSet<Var>> = vec![HashSet::new(); n];
     let mut def_set: Vec<HashSet<Var>> = vec![HashSet::new(); n];
     for (b, brw) in block_rw.iter().enumerate() {
-        let mut killed: HashSet<Var> = HashSet::new();
+        // What a block writes is what it kills.
         for (_ip, reads, writes) in brw {
             for r in reads {
-                if !killed.contains(r) {
+                if !def_set[b].contains(r) && !use_set[b].contains(r) {
                     use_set[b].insert(r.clone());
                 }
             }
             for w in writes {
-                killed.insert(w.clone());
-                def_set[b].insert(w.clone());
+                if !def_set[b].contains(w) {
+                    def_set[b].insert(w.clone());
+                }
             }
         }
     }
@@ -290,7 +291,11 @@ where
     for (bi, brw) in block_rw.iter().enumerate() {
         for (_ip, _reads, writes) in brw {
             for w in writes {
-                var_def_blocks.entry(w.clone()).or_default().insert(bi);
+                if let Some(blocks) = var_def_blocks.get_mut(w) {
+                    blocks.insert(bi);
+                } else {
+                    var_def_blocks.insert(w.clone(), HashSet::from([bi]));
+                }
             }
         }
     }
@@ -544,7 +549,9 @@ fn collect_all_vars(rw: &BlockRw, phi_blocks: &HashMap<Var, HashSet<usize>>) -> 
     for block_rw in rw {
         for (_ip, reads, writes) in block_rw {
             for v in reads.iter().chain(writes.iter()) {
-                out.insert(v.clone());
+                if !out.contains(v) {
+                    out.insert(v.clone());
+                }
             }
         }
     }
@@ -564,20 +571,20 @@ fn invert_dom_tree(dom: &[usize]) -> Vec<Vec<usize>> {
     children
 }
 
-fn rename_dfs(
+fn rename_dfs<'a>(
     root: usize,
     dom_children: &[Vec<usize>],
-    phi_def_at: &HashMap<(usize, Var), DefId>,
-    rw: &BlockRw,
+    phi_def_at: &'a HashMap<(usize, Var), DefId>,
+    rw: &'a BlockRw,
     ssa: &mut SsaInfo,
     stacks: &mut HashMap<Var, Vec<DefId>>,
 ) {
     // Walked with an explicit stack (a dominator tree can be as deep
     // as a function has blocks): `Enter` renames a block and queues
     // its children, `Leave` pops the defs it pushed.
-    enum Step {
+    enum Step<'v> {
         Enter(usize),
-        Leave(Vec<Var>),
+        Leave(Vec<&'v Var>),
     }
     // Each block's phis, so a block doesn't scan every phi.
     let mut phis_of: Vec<Vec<(&Var, DefId)>> = vec![Vec::new(); rw.len()];
@@ -590,19 +597,19 @@ fn rename_dfs(
             Step::Enter(b) => b,
             Step::Leave(pushed) => {
                 for var in pushed {
-                    if let Some(stk) = stacks.get_mut(&var) {
+                    if let Some(stk) = stacks.get_mut(var) {
                         stk.pop();
                     }
                 }
                 continue;
             }
         };
-        let mut pushed: Vec<Var> = Vec::new();
+        let mut pushed: Vec<&Var> = Vec::new();
 
         // 1. Phi defs at this block's entry get pushed before any insn.
         for &(var, def) in &phis_of[b] {
-            stacks.entry(var.clone()).or_default().push(def);
-            pushed.push(var.clone());
+            push_def(stacks, var, def);
+            pushed.push(var);
         }
 
         // 2. Walk instructions in order: record reads against
@@ -617,8 +624,8 @@ fn rename_dfs(
             for w in writes {
                 let id = alloc_def(ssa, w.clone(), DefSite::Insn(*ip));
                 ssa.def_at.insert((*ip, w.clone()), id);
-                stacks.entry(w.clone()).or_default().push(id);
-                pushed.push(w.clone());
+                push_def(stacks, w, id);
+                pushed.push(w);
             }
         }
 
@@ -628,6 +635,16 @@ fn rename_dfs(
         for &c in dom_children[b].iter().rev() {
             work.push(Step::Enter(c));
         }
+    }
+}
+
+/// Push `def` on `var`'s stack, copying the variable only for a new
+/// stack.
+fn push_def(stacks: &mut HashMap<Var, Vec<DefId>>, var: &Var, def: DefId) {
+    if let Some(stk) = stacks.get_mut(var) {
+        stk.push(def);
+    } else {
+        stacks.insert(var.clone(), vec![def]);
     }
 }
 

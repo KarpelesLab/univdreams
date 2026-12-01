@@ -2220,9 +2220,13 @@ fn fold_dead_register_moves(
     liveness: &crate::translate::decompile::ssa::Liveness,
     base_ip: u64,
 ) {
+    // Kept statements move to `out` as they're passed, rather than
+    // the deleted ones being removed from the middle of the body.
+    let mut src = std::mem::take(stmts);
+    let mut out = Vec::with_capacity(src.len());
     let mut cursor = base_ip;
-    let mut i = 0;
-    while i < stmts.len() {
+    for i in 0..src.len() {
+        let stmts = &mut src;
         let stmt_start = cursor;
         let stmt_len = stmt_total_bytes_at(&stmts[i], stmt_start);
         let mut deleted = false;
@@ -2272,7 +2276,6 @@ fn fold_dead_register_moves(
                     merged.extend_from_slice(&prefix);
                     merged.extend_from_slice(next_bytes);
                     *next_bytes = merged;
-                    stmts.remove(i);
                     deleted = true;
                 }
             }
@@ -2284,11 +2287,15 @@ fn fold_dead_register_moves(
             // catches the bulk of the redundant scratch-Move
             // setups.
             cursor += stmt_len as u64;
-            i += 1;
+            out.push(std::mem::replace(
+                &mut stmts[i],
+                Stmt::Comment(String::new()),
+            ));
         }
         // When `deleted`, cursor stays put because we shifted the
-        // bytes onto stmts[i] (which is the former stmts[i+1]).
+        // bytes onto stmts[i + 1], which is looked at next.
     }
+    *stmts = out;
 }
 
 /// True when `stmt` is a control-transfer that may read live
