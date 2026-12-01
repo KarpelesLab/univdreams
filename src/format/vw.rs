@@ -54,6 +54,8 @@ pub enum OdxPiece<'a> {
         method: Option<&'a str>,
         /// Its `SHORT-NAME`.
         name: Option<&'a str>,
+        /// The `UNCOMPRESSED-SIZE` of the data block that refers to it.
+        size: Option<u64>,
     },
 }
 
@@ -132,6 +134,7 @@ pub fn encode_hex(bytes: &[u8], lower: bool) -> Vec<u8> {
 pub fn odx_pieces(text: &[u8]) -> Option<Vec<OdxPiece<'_>>> {
     const OPEN: &[u8] = b"<FLASHDATA";
     const CLOSE: &[u8] = b"</FLASHDATA>";
+    let sizes = data_sizes(text);
     let mut pieces = Vec::new();
     let mut done = 0;
     let mut at = 0;
@@ -166,6 +169,7 @@ pub fn odx_pieces(text: &[u8]) -> Option<Vec<OdxPiece<'_>>> {
             lower,
             method: element_text(region, b"<ENCRYPT-COMPRESS-METHOD").map(str::trim),
             name: element_text(region, b"<SHORT-NAME").map(str::trim),
+            size: attr(region, b"ID=\"").and_then(|id| sizes.get(id).copied()),
         });
         done = d0 + len;
     }
@@ -174,6 +178,326 @@ pub fn odx_pieces(text: &[u8]) -> Option<Vec<OdxPiece<'_>>> {
     }
     pieces.push(OdxPiece::Text(&text[done..]));
     Some(pieces)
+}
+
+/// The value of the attribute that `key` (`ID="`) opens, in the first
+/// tag of `region`.
+fn attr<'a>(region: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let tag_end = region.iter().position(|&c| c == b'>')?;
+    let at = find(&region[..tag_end], key)? + key.len();
+    let len = region[at..tag_end].iter().position(|&c| c == b'"')?;
+    Some(&region[at..at + len])
+}
+
+/// The total `UNCOMPRESSED-SIZE` of each `DATABLOCK`'s segments, by
+/// the `FLASHDATA` it refers to.
+fn data_sizes(text: &[u8]) -> std::collections::HashMap<&[u8], u64> {
+    const OPEN: &[u8] = b"<DATABLOCK ";
+    const CLOSE: &[u8] = b"</DATABLOCK>";
+    let mut out = std::collections::HashMap::new();
+    let mut at = 0;
+    while let Some(start) = find(&text[at..], OPEN).map(|s| s + at) {
+        let Some(end) = find(&text[start..], CLOSE).map(|e| e + start) else {
+            break;
+        };
+        let region = &text[start..end];
+        at = end;
+        let Some(r) = find(region, b"<FLASHDATA-REF") else {
+            continue;
+        };
+        let Some(id) = attr(&region[r..], b"ID-REF=\"") else {
+            continue;
+        };
+        let mut total = 0u64;
+        let mut rest = region;
+        while let Some(s) = find(rest, b"<UNCOMPRESSED-SIZE>") {
+            rest = &rest[s + b"<UNCOMPRESSED-SIZE>".len()..];
+            let n = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+            let v = std::str::from_utf8(&rest[..n])
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok());
+            total = total.saturating_add(v.unwrap_or(0));
+        }
+        out.insert(id, total);
+    }
+    out
+}
+
+/// The published AES-128-CBC keys of VW group ECUs (bri3d's VW_Flash,
+/// `lib/modules/*.py`): name, key, IV.
+pub const AES_KEYS: [(&str, [u8; 16], [u8; 16]); 7] = [
+    (
+        "simos18",
+        hex16(*b"98D31202E48E3854F2CA561545BA6F2F"),
+        hex16(*b"E7861278C508532798BCA4FE451D20D1"),
+    ),
+    (
+        "simos18.10",
+        hex16(*b"AE540502E48E3854DBCA1A1545BA6F33"),
+        hex16(*b"62F313FA5C08532798BCA452471D20D5"),
+    ),
+    (
+        "simos18.41",
+        hex16(*b"6E3FE03619F138798CB4ECDCC762005F"),
+        hex16(*b"000102030405060708090A0B0C0D0E0F"),
+    ),
+    (
+        "simos16",
+        hex16(*b"0ACFFB513E95644A396A41325235D9A9"),
+        hex16(*b"01D137426B6B536FB3333F691B366D34"),
+    ),
+    (
+        "simos12.2",
+        hex16(*b"41326D3F50613D306C4C36616E346721"),
+        hex16(*b"70493465726345296470557333235379"),
+    ),
+    (
+        "simos12",
+        hex16(*b"314D7536416E3047396A413252356F45"),
+        hex16(*b"306E37426B6B536F316D4A6974366D34"),
+    ),
+    (
+        "dq381",
+        hex16(*b"000102030405060708090A0B0C0D0E0F"),
+        hex16(*b"101112131415161718191A1B1C1D1E1F"),
+    ),
+];
+
+/// 32 hex digits as 16 bytes.
+const fn hex16(s: [u8; 32]) -> [u8; 16] {
+    const fn digit(c: u8) -> u8 {
+        match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            _ => c - b'A' + 10,
+        }
+    }
+    let mut out = [0u8; 16];
+    let mut i = 0;
+    while i < 16 {
+        out[i] = digit(s[2 * i]) << 4 | digit(s[2 * i + 1]);
+        i += 1;
+    }
+    out
+}
+
+/// The AES key named `name`.
+#[must_use]
+pub fn aes_key(name: &str) -> Option<(crate::format::aes::Aes128, [u8; 16])> {
+    AES_KEYS
+        .iter()
+        .find(|(n, ..)| *n == name)
+        .map(|(_, k, iv)| (crate::format::aes::Aes128::new(k), *iv))
+}
+
+/// Simos's XOR cipher (VW_Flash `lib/crypto/simos_xor.py`): each byte
+/// XORed with its offset, modulo 256. Its own inverse.
+#[must_use]
+pub fn simos_xor(data: &[u8]) -> Vec<u8> {
+    data.iter().enumerate().map(|(i, &b)| b ^ i as u8).collect()
+}
+
+/// The Simos LZSS window: 1023 bytes, prefilled with `0x11`.
+const LZSS_WINDOW: usize = 1023;
+const LZSS_FILL: u8 = 0x11;
+/// Longest match the 6-bit length field holds.
+const LZSS_MAX: usize = 63;
+
+/// Decode a Simos LZSS stream (VW_Flash `extractodx.py`
+/// `decompress_raw_lzss10`): flag bytes, most significant bit first,
+/// 0 for a literal and 1 for a big-endian pair — 6-bit length, 10-bit
+/// distance — reaching into the window's `0x11` fill before the start.
+/// Returns `size` bytes and the stream bytes they took.
+#[must_use]
+pub fn lzss_decode(stream: &[u8], size: usize) -> Option<(Vec<u8>, usize)> {
+    let mut out: Vec<u8> = Vec::with_capacity(size);
+    let mut at = 0;
+    while out.len() < size {
+        let flags = *stream.get(at)?;
+        at += 1;
+        for bit in (0..8).rev() {
+            if flags >> bit & 1 == 0 {
+                out.push(*stream.get(at)?);
+                at += 1;
+            } else {
+                let pair = u16::from_be_bytes([*stream.get(at)?, *stream.get(at + 1)?]);
+                at += 2;
+                let len = usize::from(pair >> 10);
+                let dist = usize::from(pair & 0x3FF);
+                if dist == 0 {
+                    return None;
+                }
+                for _ in 0..len {
+                    let b = match out.len().checked_sub(dist) {
+                        Some(i) => out[i],
+                        None => LZSS_FILL,
+                    };
+                    out.push(b);
+                }
+            }
+            if out.len() >= size {
+                break;
+            }
+        }
+    }
+    (out.len() == size).then_some((out, at))
+}
+
+/// The Simos LZSS stream VW_Flash's compressor (`lib/lzss/lzss.c`,
+/// unpadded) writes for `data`: at each byte the longest match within
+/// the window, the nearest of equal ones, taken from three bytes on.
+#[must_use]
+pub fn lzss_encode(data: &[u8]) -> Vec<u8> {
+    const HASH: usize = 1 << 15;
+    let n = data.len();
+    // The window's fill, then the data.
+    let mut buf = vec![LZSS_FILL; LZSS_WINDOW];
+    buf.extend_from_slice(data);
+    let key = |p: usize| {
+        (usize::from(buf[p]) << 10 ^ usize::from(buf[p + 1]) << 5 ^ usize::from(buf[p + 2]))
+            & (HASH - 1)
+    };
+    let mut head = vec![usize::MAX; HASH];
+    let mut prev = vec![usize::MAX; buf.len()];
+    // Positions hashed so far: every one at least 3 before the cursor.
+    let mut hashed = 0;
+    let mut out = Vec::with_capacity(n / 2 + 16);
+    let (mut flags, mut flag_pos, mut pending) = (0u8, 0x80u8, Vec::with_capacity(16));
+    let mut pos = 0;
+    while pos < n {
+        let vp = pos + LZSS_WINDOW;
+        let remaining = n - pos;
+        let cap = (LZSS_MAX + 1).min(remaining);
+        while hashed + 3 <= vp {
+            let h = key(hashed);
+            prev[hashed] = head[h];
+            head[h] = hashed;
+            hashed += 1;
+        }
+        let (mut best, mut best_dist) = (0, 0);
+        if remaining >= 3 {
+            let mut p = head[key(vp)];
+            while p != usize::MAX {
+                let dist = vp - p;
+                if dist > LZSS_WINDOW {
+                    break;
+                }
+                if dist > best {
+                    let limit = cap.min(dist);
+                    let l = buf[p..p + limit]
+                        .iter()
+                        .zip(&buf[vp..vp + limit])
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    if l > best {
+                        best = l;
+                        best_dist = dist;
+                        if best == cap {
+                            break;
+                        }
+                    }
+                }
+                p = prev[p];
+            }
+        }
+        let take = if best > 2 {
+            let len = best.min(LZSS_MAX);
+            let pair = (len << 10 | best_dist) as u16;
+            pending.extend(pair.to_be_bytes());
+            flags |= flag_pos;
+            len
+        } else {
+            pending.push(data[pos]);
+            1
+        };
+        if flag_pos == 1 {
+            out.push(flags);
+            out.append(&mut pending);
+            flags = 0;
+            flag_pos = 0x80;
+        } else {
+            flag_pos >>= 1;
+        }
+        pos += take;
+    }
+    if !pending.is_empty() {
+        out.push(flags);
+        out.append(&mut pending);
+    }
+    out
+}
+
+/// Size of a legacy Simos (Simos 8/10) compressed stream's header.
+const SIMOS_HEADER: usize = 11;
+
+/// Decode a legacy Simos stream (VW_Flash `lib/legacysimos.py`): an
+/// 11-byte header — the escape byte, offset and length widths, the
+/// output size (big-endian, at 3) — then literals, the escape byte
+/// introducing a copy and the literal after it.
+#[must_use]
+pub fn simos_decode(stream: &[u8]) -> Option<Vec<u8>> {
+    let header = stream.get(..SIMOS_HEADER)?;
+    let escape = header[0];
+    let offset_bits = u32::from(header[1]);
+    let len_mask = (1u32 << u32::from(header[2]).min(16)) - 1;
+    let size = u32::from_be_bytes(header[3..7].try_into().ok()?) as usize;
+    if offset_bits == 0 || offset_bits > 16 || size > 64 << 20 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(size);
+    let mut at = SIMOS_HEADER;
+    while at < stream.len() {
+        if stream[at] == escape {
+            let pair = u32::from(u16::from_be_bytes([
+                *stream.get(at + 1)?,
+                *stream.get(at + 2)?,
+            ]));
+            at += 3;
+            let offset = (pair >> (16 - offset_bits)) as usize;
+            let len = (pair & len_mask) as usize;
+            let from = out.len().checked_sub(offset)?;
+            for i in 0..len {
+                let b = *out.get(from + i)?;
+                out.push(b);
+            }
+        }
+        out.push(*stream.get(at)?);
+        at += 1;
+        if out.len() > size {
+            return None;
+        }
+    }
+    (out.len() == size).then_some(out)
+}
+
+/// A legacy Simos stream for `data` of literals only, the escape byte
+/// sent as an empty copy, under `header` (its size field updated).
+#[must_use]
+pub fn simos_literals(header: &[u8; SIMOS_HEADER], data: &[u8]) -> Vec<u8> {
+    let mut out = header.to_vec();
+    out[3..7].copy_from_slice(&(data.len() as u32).to_be_bytes());
+    for &b in data {
+        if b == header[0] {
+            out.extend([b, 0, 0]);
+        }
+        out.push(b);
+    }
+    out
+}
+
+/// Adler-32, the zlib stream check.
+#[must_use]
+pub fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for chunk in data.chunks(5552) {
+        for &x in chunk {
+            a += u32::from(x);
+            b += a;
+        }
+        a %= 65_521;
+        b %= 65_521;
+    }
+    b << 16 | a
 }
 
 /// The SGO file magic, with its NUL.
@@ -388,6 +712,7 @@ mod tests {
             lower,
             method,
             name,
+            ..
         } = &p[1]
         else {
             panic!()
@@ -406,6 +731,79 @@ mod tests {
         assert_eq!(back, text.as_bytes());
         // Mixed case stays text.
         assert!(odx_pieces(text.replace("AB", "aB").as_bytes()).is_none());
+    }
+
+    /// The generator `tiano`'s tests use: literals from an
+    /// `alph`-letter alphabet mixed with copies up to `far` back.
+    fn sample(n: usize, seed: u64, alph: u64, far: usize) -> Vec<u8> {
+        let mut x = seed;
+        let mut out = Vec::with_capacity(n);
+        while out.len() < n {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let r = x >> 32;
+            if out.len() > 16 && r.is_multiple_of(3) {
+                let dist = 1 + ((r >> 4) as usize) % out.len().min(far);
+                let len = 3 + (r >> 24) % 30;
+                for _ in 0..len {
+                    if out.len() >= n {
+                        break;
+                    }
+                    out.push(out[out.len() - dist]);
+                }
+            } else {
+                out.push(((r >> 8) % alph) as u8);
+            }
+        }
+        out
+    }
+
+    fn fnv(b: &[u8]) -> u64 {
+        b.iter().fold(0xcbf2_9ce4_8422_2325, |h, &c| {
+            (h ^ u64::from(c)).wrapping_mul(0x100_0000_01b3)
+        })
+    }
+
+    /// Streams from VW_Flash's `lzss.c` (`lzss -s -p`), built from its
+    /// source: matches into the window's `0x11` fill, runs longer than
+    /// the 63-byte field, the nearest of equal matches.
+    #[test]
+    fn lzss_matches_vw_flash() {
+        let mut runs = vec![0x11; 100];
+        runs.extend([0xFF; 3000]);
+        runs.extend(sample(2_000, 12, 4, 100));
+        runs.extend(b"\x11\x11\x12".repeat(40));
+        let cases = [
+            (
+                sample(20_000, 11, 16, 3_000),
+                0xb6f6_8ec4_88ae_181c,
+                8_408,
+                0x08bd_020d_1704_ddea,
+            ),
+            (runs, 0xa8c2_5998_417f_1c9e, 588, 0x6ec7_7b57_5a0d_798d),
+        ];
+        for (data, hash, len, want) in cases {
+            assert_eq!(fnv(&data), hash);
+            let s = lzss_encode(&data);
+            assert_eq!((s.len(), fnv(&s)), (len, want));
+            assert_eq!(lzss_decode(&s, data.len()), Some((data, s.len())));
+        }
+    }
+
+    #[test]
+    fn simos_streams_round_trip() {
+        let data = sample(5_000, 3, 8, 200);
+        let header = [0x07, 12, 4, 0, 0, 0, 0, 0, 0, 0, 0];
+        let s = simos_literals(&header, &data);
+        assert_eq!(simos_decode(&s).as_ref(), Some(&data));
+        assert_eq!(simos_xor(&simos_xor(&s)), s);
+        // A copy: escape, 12-bit offset 3, 4-bit length 2, literal.
+        let s = [
+            0x07, 12, 4, 0, 0, 0, 6, 0, 0, 0, 0, b'a', b'b', b'c', 7, 0x00, 0x32, b'd',
+        ];
+        assert_eq!(simos_decode(&s).as_deref(), Some(&b"abcabd"[..]));
+        assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
     }
 
     #[test]

@@ -35,6 +35,7 @@
 //!   matching EDK2's `LzmaCompress`, and the x86 BCJ filter.
 //! * [`lha`] — LHA members (`-lh5-`, `-lh0-`) as Award BIOS images
 //!   chain them.
+//! * [`aes`] — AES-128 in CBC mode, for payloads under published keys.
 //! * [`vw`] — Volkswagen group flash files: ODIS FRF archives, ODX
 //!   flash containers and SGO images.
 //! * [`xz`] — xz files: exact structure and a decoder (LZMA2, delta
@@ -46,6 +47,7 @@
 //! and four single-file crates was more granularity than the
 //! project's scope warranted.
 
+pub mod aes;
 pub mod android;
 pub mod ar;
 pub mod bzip2;

@@ -31,7 +31,8 @@ pub(super) fn lower_odx(mut file: UdFile) -> Result<Vec<u8>> {
                     out.extend_from_slice(part(&e, &mem, e.str("text")?)?);
                 } else {
                     let data = part(&e, &mem, e.str("data")?)?;
-                    out.extend(vw::encode_hex(data, e.get("lower").is_some()));
+                    let packed = pack(&e, &mem, data)?;
+                    out.extend(vw::encode_hex(&packed, e.get("lower").is_some()));
                 }
             }
             _ => out.extend(
@@ -42,6 +43,58 @@ pub(super) fn lower_odx(mut file: UdFile) -> Result<Vec<u8>> {
         }
     }
     Ok(out)
+}
+
+/// A flash block's data compressed and encrypted as its fields say:
+/// the kept stream while it still decompresses to the data, else the
+/// data compressed afresh.
+fn pack(e: &Fields, mem: &Memory, data: &[u8]) -> Result<Vec<u8>> {
+    let kept = match e.get("stream") {
+        Some(_) => Some(part(e, mem, e.str("stream")?)?),
+        None => None,
+    };
+    let packed = match e.get("compress").map(|_| e.str("compress")).transpose()? {
+        None => data.to_vec(),
+        Some("lzss") => {
+            if let Some(s) =
+                kept.filter(|s| vw::lzss_decode(s, data.len()).is_some_and(|(d, _)| d == data))
+            {
+                s.to_vec()
+            } else {
+                let mut s = vw::lzss_encode(data);
+                let tail = match e.opt_int("tail")? {
+                    Some(_) => e.int_as::<usize>("tail")?,
+                    None => s.len().next_multiple_of(16) - s.len(),
+                };
+                s.resize(s.len() + tail, 0);
+                s
+            }
+        }
+        Some("simos") => {
+            let kept = kept.ok_or_else(|| e.error("a `simos` block keeps its `stream`"))?;
+            if vw::simos_decode(kept).as_deref() == Some(data) {
+                kept.to_vec()
+            } else {
+                let header = kept
+                    .first_chunk()
+                    .ok_or_else(|| e.error("the kept stream is shorter than its header"))?;
+                vw::simos_literals(header, data)
+            }
+        }
+        Some(other) => return Err(e.error(format!("unknown `compress` {other:?}"))),
+    };
+    match e.get("crypt").map(|_| e.str("crypt")).transpose()? {
+        None => Ok(packed),
+        Some("xor") => Ok(vw::simos_xor(&packed)),
+        Some("aes") => {
+            let name = e.str("key")?;
+            let (aes, iv) =
+                vw::aes_key(name).ok_or_else(|| e.error(format!("no AES key {name:?}")))?;
+            aes.cbc_encrypt(&iv, &packed)
+                .ok_or_else(|| e.error("AES data is not a whole number of blocks"))
+        }
+        Some(other) => Err(e.error(format!("unknown `crypt` {other:?}"))),
+    }
 }
 
 /// A 24-bit field.
@@ -73,13 +126,25 @@ pub(super) fn lower_sgo(mut file: UdFile) -> Result<Vec<u8>> {
     let mut blocks = Vec::new();
     for v in b.list("blocks")? {
         let e = b.entry(v)?;
-        let data = part(&e, &mem, e.str("data")?)?.to_vec();
+        let shown = part(&e, &mem, e.str("data")?)?;
         let size = match e.get("size") {
             Some(_) => u24(&e, "size")?,
-            None => u32::try_from(data.len())
+            None => u32::try_from(shown.len())
                 .ok()
                 .filter(|n| n >> 24 == 0)
                 .ok_or_else(|| e.error("block over 16 MiB"))?,
+        };
+        let data = match e.get("zlib") {
+            Some(_) => {
+                let level: u8 = e.int_as("level")?;
+                let deflater = crate::format::gzip::Deflater::from_name("zlib", level)
+                    .ok_or_else(|| e.error("`level` is 1 to 9"))?;
+                let mut z = e.bytes("zlib")?;
+                z.extend(deflater.deflate(shown));
+                z.extend(vw::adler32(shown).to_be_bytes());
+                z
+            }
+            None => shown.to_vec(),
         };
         let check: u16 = e.int_as("check")?;
         blocks.push(SgoBlock {

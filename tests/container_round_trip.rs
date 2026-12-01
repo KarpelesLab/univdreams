@@ -997,6 +997,110 @@ fn frf_archive_odx_flash_blocks() {
 /// is derived.
 #[test]
 fn sgo_blocks_are_parts() {
+    sgo_blocks();
+}
+
+/// ODX flash blocks under published schemes are decrypted and
+/// decompressed: Simos 18 (AES-128 under VW_Flash's key, then LZSS
+/// as VW_Flash's compressor writes it, re-made), plain LZSS with no
+/// padding, and Simos 8 (XOR, legacy compression, the stream kept).
+#[test]
+fn odx_blocks_are_unpacked() {
+    use univdreams::format::vw::{aes_key, encode_hex, lzss_encode, simos_literals, simos_xor};
+    let code = b"\x6d\x00\x10\x00\x3b\x00\x00\x20\x00\x90".repeat(200);
+    let mut aa = lzss_encode(&code);
+    aa.resize(aa.len().next_multiple_of(16), 0);
+    let (aes, iv) = aes_key("simos18").unwrap();
+    let aa = aes.cbc_encrypt(&iv, &aa).unwrap();
+    let a0 = lzss_encode(&code[..1500]);
+    let header = [0xA5, 12, 4, 0, 0, 0, 0, 0, 0, 0, 0];
+    let s11 = simos_xor(&simos_literals(&header, &code[..700]));
+    let block = |id: &str, method: &str, data: &[u8]| {
+        format!(
+            "<FLASHDATA ID=\"{id}\"><SHORT-NAME>{id}</SHORT-NAME>\
+             <ENCRYPT-COMPRESS-METHOD TYPE=\"A_BYTEFIELD\">{method}</ENCRYPT-COMPRESS-METHOD>\
+             <DATA>{}</DATA></FLASHDATA>\n",
+            String::from_utf8(encode_hex(data, false)).unwrap()
+        )
+    };
+    let datablock = |id: &str, size: usize| {
+        format!(
+            "<DATABLOCK ID=\"DB{id}\"><FLASHDATA-REF ID-REF=\"{id}\"/><SEGMENTS><SEGMENT>\
+             <UNCOMPRESSED-SIZE>{size}</UNCOMPRESSED-SIZE></SEGMENT></SEGMENTS></DATABLOCK>\n"
+        )
+    };
+    let odx = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ODX>\n<DATABLOCKS>\n{}{}</DATABLOCKS>\n\
+         <FLASHDATAS>\n{}{}{}</FLASHDATAS>\n</ODX>\n",
+        datablock("FD_AA", code.len()),
+        datablock("FD_A0", 1500),
+        block("FD_AA", "AA", &aa),
+        block("FD_A0", "A0", &a0),
+        block("FD_11", "11", &s11),
+    );
+    let ast = round_trip(odx.as_bytes(), "odx", None);
+    let out = univdreams::ast::emit(&ast);
+    for want in [
+        "crypt: \"aes\",\n",
+        "key: \"simos18\"",
+        "compress: \"lzss\"",
+        "tail: 0x0",
+        "crypt: \"xor\"",
+        "compress: \"simos\"",
+        "stream: \"FD_11.stream\"",
+    ] {
+        assert!(out.contains(want), "{want} missing:\n{out}");
+    }
+    assert!(!out.contains("FD_AA.stream"), "{out}");
+    // The payloads are the code.
+    for (name, len) in [("FD_AA", code.len()), ("FD_A0", 1500), ("FD_11", 700)] {
+        let raw: usize = section(&ast, name)
+            .iter()
+            .map(|i| match i {
+                Item::Raw { bytes, .. } => bytes.len(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(raw, len, "{name}");
+    }
+}
+
+/// An SGO block in compression 1 that is a zlib stream is inflated and
+/// re-made by the zlib port.
+#[test]
+fn sgo_zlib_block_is_inflated() {
+    use univdreams::format::gzip::Deflater;
+    use univdreams::format::vw::{Sgo, SgoBlock, adler32};
+    let payload = b"inflated SGO payload, inflated SGO payload. ".repeat(40);
+    let mut z = vec![0x78, 0xDA];
+    z.extend(Deflater::Zlib(9).deflate(&payload));
+    z.extend(adler32(&payload).to_be_bytes());
+    let sgo = Sgo {
+        version: 2,
+        checksum: 0,
+        records: [49, 50, 51, 52, 53],
+        meta: vec![0xFF; 8],
+        blocks: vec![SgoBlock {
+            addr: 0x2_0000,
+            format: 0x10,
+            size: u32::try_from(payload.len()).unwrap(),
+            erase_start: 0x2_0000,
+            erase_end: 0x2_FFFF,
+            check_start: 0x2_0000,
+            check_end: 0x2_FFFF,
+            checksum: [0, 0],
+            data: z,
+        }],
+    };
+    let bytes = sgo.write_derived();
+    let ast = round_trip(&bytes, "sgo", None);
+    let out = univdreams::ast::emit(&ast);
+    assert!(out.contains("zlib: [0x78, 0xda]"), "{out}");
+    assert!(out.contains("level: 0x9"), "{out}");
+    assert!(!out.contains(" size: "), "{out}");
+}
+
+fn sgo_blocks() {
     use univdreams::format::vw::{Sgo, SgoBlock};
     let block = |addr: u32, format: u8, data: Vec<u8>| SgoBlock {
         addr,
