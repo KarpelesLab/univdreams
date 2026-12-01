@@ -88,3 +88,18 @@ fn compound_condition_keeps_a_block_before_the_inner_test() {
     ];
     assert_round_trips(Bitness::Bits64, &bytes, 0x1000);
 }
+
+#[test]
+fn padded_call_keeps_its_prefixes() {
+    // The TLS general-dynamic sequence pads `call __tls_get_addr`
+    // with `66 66 48`; regenerating it as a plain `e8 rel32` lost them.
+    let bytes = [
+        0x48, 0x83, 0xec, 0x08, // sub rsp, 8
+        0x66, 0x48, 0x8d, 0x3d, 0x00, 0x01, 0x00, 0x00, // lea rdi, [rip+0x100]
+        0x66, 0x66, 0x48, 0xe8, 0xeb, 0x0f, 0x00, 0x00, // call 0x2000
+        0x48, 0x8b, 0x00, // mov rax, [rax]
+        0x48, 0x83, 0xc4, 0x08, // add rsp, 8
+        0xc3, // ret
+    ];
+    assert_round_trips(Bitness::Bits64, &bytes, 0x1000);
+}

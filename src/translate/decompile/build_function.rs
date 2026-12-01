@@ -5210,7 +5210,14 @@ fn emit_block_stmts(
             // spill rides along, the call's bytes sit in the
             // middle of the range, and the regenerator's append-
             // at-end strategy doesn't apply.
-            let direct_target = if end_idx == site.call_idx && site.call_target != 0 {
+            // The call must also be the plain 5-byte `e8 rel32` the
+            // lower path emits: a padded one (`66 66 48 e8`, the TLS
+            // `__tls_get_addr` call) keeps its bytes.
+            let plain_call = block
+                .insns
+                .get(site.call_idx)
+                .is_some_and(|i| i.original_bytes.len() == 5 && i.original_bytes[0] == 0xe8);
+            let direct_target = if end_idx == site.call_idx && site.call_target != 0 && plain_call {
                 Some(site.call_target)
             } else {
                 None
