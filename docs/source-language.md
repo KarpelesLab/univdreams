@@ -59,7 +59,7 @@ The friendly fields at the top (`arch`, `abi`, etc.) reflect interpretation of t
 
 ### Firmware containers
 
-Files that wrap other images (`format: "ihex"`, `"srec"`, `"titxt"`, `"gzip"`, `"dtb"`, `"uimage"`, `"mbn"`, `"ar"`, `"tar"`, `"trx"`, `"lzma"`, `"dfu"`, `"uf2"`, `"android_boot"`, `"xz"`, `"bzip2"`, `"uefi_capsule"`, `"uefi_image"`, `"uefi_fv"`) describe the wrapping in `build` and nest each payload: `build.parts.<name>` holds the payload's own `@module` fields, and `@section("<name>", addr) { … }` its items. Together they are a complete `.ud` file of their own — an ELF, a PE, a raw image, another container — lowered as such and placed back by the container:
+Files that wrap other images (`format: "ihex"`, `"srec"`, `"titxt"`, `"gzip"`, `"dtb"`, `"uimage"`, `"mbn"`, `"ar"`, `"tar"`, `"trx"`, `"lzma"`, `"dfu"`, `"uf2"`, `"android_boot"`, `"xz"`, `"bzip2"`, `"fmap"`, `"uefi_capsule"`, `"uefi_image"`, `"uefi_fv"`) describe the wrapping in `build` and nest each payload: `build.parts.<name>` holds the payload's own `@module` fields, and `@section("<name>", addr) { … }` its items. Together they are a complete `.ud` file of their own — an ELF, a PE, a raw image, another container — lowered as such and placed back by the container:
 
 ```ud
 @module {
@@ -99,6 +99,8 @@ A Broadcom TRX image (`"trx"`) is its flags and version and its partitions, part
 A USB DFU file (`"dfu"`) is its suffix fields (the CRC derived) and the firmware, part `firmware`; an ST DfuSe file lists its `targets`, each element a part `target_<t>_<e>` at its load address. A UF2 file (`"uf2"`) is runs of `blocks` (address, payload length, count, flags, family ID; block numbers derived) over contiguous `segment_<n>` parts, as Intel HEX records are.
 
 An Android boot image (`"android_boot"`, header versions 0 to 2) is its header fields (load addresses, page size, command lines; sizes derived) and parts `kernel`, `ramdisk` and `second` at their load addresses; the rest of the header page and what follows the images are kept as bytes. An xz file (`"xz"`) is kept as part `stream` (no ported encoder re-makes xz streams) with the decoded `payload` shown alongside; the payload can't be edited. A bzip2 file (`"bzip2"`) is its `level` and the decoded `payload`, re-made by a port of bzip2 1.0's compressor, or kept as part `stream` when that doesn't reproduce it. Payloads of xz and bzip2 streams over 4 MiB are shown as bytes.
+
+A Chromium / coreboot flash image (`"fmap"`) is its flash map's header fields and `areas`, and a `layout` cut at every area boundary: the map itself (`map: 1`, written from `areas`, its size derived), runs of one byte (`fill`, `len`), and parts named after the innermost area holding them, decompiled as what they are.
 
 UEFI firmware nests three formats. A capsule (`"uefi_capsule"`) is its header fields and the flash image, part `image`. A flash image (`"uefi_image"`) is a `layout` of the firmware volumes found in it (parts `fv_<n>`, at their flash offset), runs of one byte (`fill`, `len`), and the bytes between, named after the Intel flash descriptor region they fall in (`descriptor`, `me`, `gbe`, `bios`, …). A firmware volume (`"uefi_fv"`) is its header fields and its FFS files; each file's sections are a tree in `build.files`, and each leaf — a PE32 image, a TE image, raw data, a nested volume — is a part named after its place (`f12.0`: file 12, section 0) decompiled as what it is:
 

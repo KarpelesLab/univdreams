@@ -21,6 +21,7 @@ use crate::format::text_records::{Case, eol_from_str};
 
 mod archive;
 mod firmware;
+mod fmap;
 mod uefi;
 
 /// Why a `.ud` file didn't lower.
@@ -70,6 +71,7 @@ pub const FORMATS: &[&str] = &[
     "android_boot",
     "xz",
     "bzip2",
+    "fmap",
     "dfu",
     "uf2",
     "lzma",
@@ -107,6 +109,7 @@ pub fn lower_any(file: &UdFile) -> Result<Vec<u8>> {
         "android_boot" => firmware::lower_android_boot(file),
         "xz" => firmware::lower_xz(file),
         "bzip2" => firmware::lower_bzip2(file),
+        "fmap" => fmap::lower_fmap(file),
         "dfu" => firmware::lower_dfu(file),
         "uf2" => firmware::lower_uf2(file),
         "lzma" => firmware::lower_lzma(file),

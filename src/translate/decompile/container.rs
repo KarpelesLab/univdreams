@@ -44,6 +44,7 @@ use crate::format::text_records::Case;
 
 mod archive;
 mod firmware;
+mod fmap;
 mod uefi;
 
 /// Containers nested deeper than this are kept as bytes.
@@ -78,6 +79,7 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
             .get(..512)
             .is_some_and(|h| crate::format::tar::is_header(h.try_into().expect("512 bytes")))
         || looks_like_uefi(bytes)
+        || crate::format::fmap::find(bytes).is_some()
 }
 
 /// A UEFI capsule, firmware volume, or flash image holding one.
@@ -212,6 +214,7 @@ const FORMATS: &[(&str, ParseFn)] = &[
     ("srec", srec),
     ("titxt", titxt),
     ("lzma", firmware::lzma),
+    ("fmap", fmap::fmap),
     ("uefi_image", uefi::image),
 ];
 

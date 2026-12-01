@@ -21,7 +21,7 @@ fn padded_text(name: &str, bytes: &[u8]) -> Field {
 /// A part name for a member called `name`: the name made an
 /// identifier (other characters become `_`), or `<fallback>_<i>` when
 /// that is empty or taken.
-fn part_name(name: &str, fallback: &str, i: usize, taken: &mut Vec<String>) -> String {
+pub(super) fn part_name(name: &str, fallback: &str, i: usize, taken: &mut Vec<String>) -> String {
     let mut id: String = name
         .trim_start_matches("./")
         .chars()

@@ -474,3 +474,60 @@ fn bzip2_stream_is_remade() {
     let (payload, _) = bzip2::decompress(&rebuilt).unwrap();
     assert!(payload.starts_with(b"Bzip2 payload, bzip2"));
 }
+
+/// A flash image with a flash map: pieces named after the innermost
+/// area, free flash as fills, the map written from `areas`.
+#[test]
+fn fmap_areas_name_the_pieces() {
+    use univdreams::format::fmap::{Area, Fmap};
+    let name = |s: &str| {
+        let mut n = [0u8; 32];
+        n[..s.len()].copy_from_slice(s.as_bytes());
+        n
+    };
+    let map = Fmap {
+        major: 1,
+        minor: 1,
+        base: 0xFF00_0000,
+        size: 0x4000,
+        name: name("FLASH"),
+        areas: vec![
+            Area {
+                offset: 0,
+                size: 0x4000,
+                name: name("WHOLE"),
+                flags: 0,
+            },
+            Area {
+                offset: 0x1000,
+                size: 0x1000,
+                name: name("RW-A"),
+                flags: 0,
+            },
+            Area {
+                offset: 0x3000,
+                size: 0x1000,
+                name: name("FMAP"),
+                flags: 1,
+            },
+        ],
+    };
+    let mut image = vec![0xFF; 0x4000];
+    for (i, c) in image[0x1000..0x1100].iter_mut().enumerate() {
+        *c = u8::try_from(i).unwrap();
+    }
+    image[0x3000..0x3000 + map.len()].copy_from_slice(&map.write_to_vec());
+    image[0x3800..0x3810].copy_from_slice(b"after the map...");
+    let ast = round_trip(&image, "fmap", None);
+    let out = univdreams::ast::emit(&ast);
+    for want in [
+        "part: \"RW_A\"",
+        "map: 0x1",
+        "name: \"WHOLE\"",
+        "fill: 0xff",
+        "part: \"FMAP\"",
+    ] {
+        assert!(out.contains(want), "{want} missing:\n{out}");
+    }
+    assert!(!out.contains("size: 0x4000,\n        areas"), "{out}");
+}
