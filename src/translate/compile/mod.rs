@@ -36,7 +36,7 @@ pub use lower::{
     LowerError, LoweredFunction, LoweredSection, lower_function_bytes, lower_function_bytes_at,
     lower_functions, lower_section_bytes, lower_sections,
 };
-pub use lower_container::{ContainerLowerError, lower_any};
+pub use lower_container::{ContainerLowerError, lower_any, lower_any_owned};
 pub use lower_elf::{ElfLowerError, build_elf64, lower_to_elf};
 pub use lower_evm::{EvmLowerError, lower_to_evm};
 pub use lower_macho::{MachoLowerError, lower_to_macho};

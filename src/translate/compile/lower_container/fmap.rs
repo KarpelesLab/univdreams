@@ -17,8 +17,8 @@ fn name32(f: &Fields, name: &str) -> Result<[u8; 32]> {
     Ok(out)
 }
 
-pub(super) fn lower_fmap(file: &UdFile) -> Result<Vec<u8>> {
-    let parts = lower_parts(file, "fmap")?;
+pub(super) fn lower_fmap(mut file: UdFile) -> Result<Vec<u8>> {
+    let parts = lower_parts(&mut file, "fmap")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "fmap")?;
     let mut areas = Vec::new();

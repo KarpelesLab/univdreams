@@ -1275,7 +1275,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     if univdreams::translate::compile::lower_container::FORMATS
                         .contains(&container) =>
                 {
-                    univdreams::translate::compile::lower_any(&ast)
+                    univdreams::translate::compile::lower_any_owned(ast)
                         .with_context(|| format!("lower {} to {container}", input.display()))?
                 }
                 other => anyhow::bail!(

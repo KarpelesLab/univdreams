@@ -146,8 +146,8 @@ fn attributes(e: &Fields, decompressed: Option<usize>) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub(super) fn lower_cbfs(file: &UdFile) -> Result<Vec<u8>> {
-    let parts = lower_parts(file, "cbfs")?;
+pub(super) fn lower_cbfs(mut file: UdFile) -> Result<Vec<u8>> {
+    let parts = lower_parts(&mut file, "cbfs")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "cbfs")?;
     let mut out = Vec::new();

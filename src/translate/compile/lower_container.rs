@@ -82,21 +82,52 @@ pub const FORMATS: &[&str] = &[
 ];
 
 /// Lower `file` with the backend its `@module.format` names.
+///
+/// A container is lowered from a copy of `file`; [`lower_any_owned`]
+/// spares that copy when the caller has no further use for the file.
 pub fn lower_any(file: &UdFile) -> Result<Vec<u8>> {
-    use crate::translate::compile as c;
     let format = module_str(&file.module, "format").ok_or(ContainerLowerError::MissingFormat)?;
-    let wrap = |e: &dyn std::fmt::Display| ContainerLowerError::Format {
-        format: format.to_string(),
-        msg: e.to_string(),
-    };
+    if CONTAINERS.contains(&format) {
+        lower_any_owned(file.clone())
+    } else {
+        lower_leaf(file, format)
+    }
+}
+
+/// The formats whose payloads are `@section`s lowered as files of their
+/// own ([`lower_parts`]).
+const CONTAINERS: &[&str] = &[
+    "ihex",
+    "srec",
+    "titxt",
+    "gzip",
+    "dtb",
+    "uimage",
+    "mbn",
+    "uefi_capsule",
+    "uefi_image",
+    "uefi_fv",
+    "ar",
+    "tar",
+    "trx",
+    "android_boot",
+    "xz",
+    "bzip2",
+    "fmap",
+    "dfu",
+    "uf2",
+    "lzma",
+    "cbfs",
+    "zip",
+    "pci_rom",
+];
+
+/// [`lower_any`] taking `file`: a container's sections are moved into
+/// the files their payloads lower from rather than copied, at every
+/// level of nesting.
+pub fn lower_any_owned(file: UdFile) -> Result<Vec<u8>> {
+    let format = module_str(&file.module, "format").ok_or(ContainerLowerError::MissingFormat)?;
     match format {
-        "elf" => c::lower_to_elf(file).map_err(|e| wrap(&e)),
-        "pe" => c::lower_to_pe(file).map_err(|e| wrap(&e)),
-        "ne" => c::lower_to_ne(file).map_err(|e| wrap(&e)),
-        "macho" => c::lower_to_macho(file).map_err(|e| wrap(&e)),
-        "wasm" => c::lower_to_wasm(file).map_err(|e| wrap(&e)),
-        "evm" => c::lower_to_evm(file).map_err(|e| wrap(&e)),
-        "raw" => c::lower_to_raw(file).map_err(|e| wrap(&e)),
         "ihex" => lower_ihex(file),
         "srec" => lower_srec(file),
         "titxt" => lower_titxt(file),
@@ -120,6 +151,28 @@ pub fn lower_any(file: &UdFile) -> Result<Vec<u8>> {
         "cbfs" => cbfs::lower_cbfs(file),
         "zip" => archive::lower_zip(file),
         "pci_rom" => firmware::lower_pci_rom(file),
+        _ => {
+            let format = format.to_string();
+            lower_leaf(&file, &format)
+        }
+    }
+}
+
+/// Lower a file whose format isn't a container.
+fn lower_leaf(file: &UdFile, format: &str) -> Result<Vec<u8>> {
+    use crate::translate::compile as c;
+    let wrap = |e: &dyn std::fmt::Display| ContainerLowerError::Format {
+        format: format.to_string(),
+        msg: e.to_string(),
+    };
+    match format {
+        "elf" => c::lower_to_elf(file).map_err(|e| wrap(&e)),
+        "pe" => c::lower_to_pe(file).map_err(|e| wrap(&e)),
+        "ne" => c::lower_to_ne(file).map_err(|e| wrap(&e)),
+        "macho" => c::lower_to_macho(file).map_err(|e| wrap(&e)),
+        "wasm" => c::lower_to_wasm(file).map_err(|e| wrap(&e)),
+        "evm" => c::lower_to_evm(file).map_err(|e| wrap(&e)),
+        "raw" => c::lower_to_raw(file).map_err(|e| wrap(&e)),
         other => Err(ContainerLowerError::UnknownFormat(other.to_string())),
     }
 }
@@ -134,30 +187,29 @@ pub struct Part {
 
 /// Lower every `@section` of a container that `build.parts` describes,
 /// in source order.
-pub fn lower_parts(file: &UdFile, format: &'static str) -> Result<Vec<Part>> {
+///
+/// The sections' items are moved out of `file` into the files lowered.
+pub fn lower_parts(file: &mut UdFile, format: &'static str) -> Result<Vec<Part>> {
+    let items = std::mem::take(&mut file.items);
     let build = Fields::build(&file.module, format)?;
     let parts = build.block("parts")?;
     let mut out = Vec::new();
-    for item in &file.items {
+    for item in items {
         let Item::Section { name, addr, items } = item else {
             continue;
         };
-        let fields = parts.block(name)?;
+        let fields = parts.block(&name)?;
         let inner = UdFile {
             module: Module {
                 fields: fields.0.to_vec(),
             },
-            items: items.clone(),
+            items,
         };
-        let bytes = lower_any(&inner).map_err(|e| ContainerLowerError::Part {
+        let bytes = lower_any_owned(inner).map_err(|e| ContainerLowerError::Part {
             name: name.clone(),
             source: Box::new(e),
         })?;
-        out.push(Part {
-            name: name.clone(),
-            addr: *addr,
-            bytes,
-        });
+        out.push(Part { name, addr, bytes });
     }
     Ok(out)
 }
@@ -348,9 +400,9 @@ fn read_mem<'m>(mem: &'m Memory, f: &Fields, addr: u64, n: u64) -> Result<&'m [u
     found.ok_or_else(|| f.error(format!("no payload covers {n:#x} bytes at {addr:#x}")))
 }
 
-fn lower_ihex(file: &UdFile) -> Result<Vec<u8>> {
+fn lower_ihex(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::ihex::{IhexFile, Record, checksum};
-    let parts = lower_parts(file, "ihex")?;
+    let parts = lower_parts(&mut file, "ihex")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "ihex")?;
     let case = b.case("case", Case::Upper)?;
@@ -407,9 +459,9 @@ fn lower_ihex(file: &UdFile) -> Result<Vec<u8>> {
     Ok(ihex.write_to_vec())
 }
 
-fn lower_srec(file: &UdFile) -> Result<Vec<u8>> {
+fn lower_srec(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::srec::{Record, SrecFile, checksum};
-    let parts = lower_parts(file, "srec")?;
+    let parts = lower_parts(&mut file, "srec")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "srec")?;
     let case = b.case("case", Case::Upper)?;
@@ -458,9 +510,9 @@ fn lower_srec(file: &UdFile) -> Result<Vec<u8>> {
     Ok(srec.write_to_vec())
 }
 
-fn lower_titxt(file: &UdFile) -> Result<Vec<u8>> {
+fn lower_titxt(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::titxt::{Line, TiTxtFile};
-    let parts = lower_parts(file, "titxt")?;
+    let parts = lower_parts(&mut file, "titxt")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "titxt")?;
     let case = b.case("case", Case::Upper)?;
@@ -513,9 +565,9 @@ fn lower_titxt(file: &UdFile) -> Result<Vec<u8>> {
     Ok(ti.write_to_vec())
 }
 
-fn lower_gzip(file: &UdFile) -> Result<Vec<u8>> {
+fn lower_gzip(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::gzip;
-    let parts = lower_parts(file, "gzip")?;
+    let parts = lower_parts(&mut file, "gzip")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "gzip")?;
     let payload = mem
@@ -575,9 +627,9 @@ pub fn blob(b: &Fields, mem: &Memory, name: &str) -> Result<Vec<u8>> {
     Ok(mem.part(name).map(<[u8]>::to_vec).unwrap_or_default())
 }
 
-fn lower_dtb(file: &UdFile) -> Result<Vec<u8>> {
+fn lower_dtb(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::dtb::{Fdt, Header, Token};
-    let parts = lower_parts(file, "dtb")?;
+    let parts = lower_parts(&mut file, "dtb")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "dtb")?;
     let strings = if b.get("strings").is_some() {
@@ -722,9 +774,9 @@ fn lower_fdt_body(
     Ok(())
 }
 
-fn lower_uimage(file: &UdFile) -> Result<Vec<u8>> {
+fn lower_uimage(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::uimage::UImage;
-    let parts = lower_parts(file, "uimage")?;
+    let parts = lower_parts(&mut file, "uimage")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "uimage")?;
     let payload = mem
@@ -764,8 +816,8 @@ fn lower_uimage(file: &UdFile) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn lower_mbn(file: &UdFile) -> Result<Vec<u8>> {
-    let parts = lower_parts(file, "mbn")?;
+fn lower_mbn(mut file: UdFile) -> Result<Vec<u8>> {
+    let parts = lower_parts(&mut file, "mbn")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "mbn")?;
     let mut out = Vec::new();

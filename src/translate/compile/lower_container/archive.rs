@@ -20,9 +20,9 @@ fn padded<const N: usize>(e: &Fields, name: &str) -> Result<[u8; N]> {
         .map_err(|_| e.error(format!("`{name}` should be {N} bytes")))
 }
 
-pub(super) fn lower_ar(file: &UdFile) -> Result<Vec<u8>> {
+pub(super) fn lower_ar(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::ar::{ArFile, Member};
-    let parts = lower_parts(file, "ar")?;
+    let parts = lower_parts(&mut file, "ar")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "ar")?;
     let mut members = Vec::new();
@@ -73,9 +73,9 @@ pub(super) fn lower_ar(file: &UdFile) -> Result<Vec<u8>> {
     Ok(ar.write_to_vec())
 }
 
-pub(super) fn lower_tar(file: &UdFile) -> Result<Vec<u8>> {
+pub(super) fn lower_tar(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::tar::{Entry, FIELDS, TarFile, checksum, checksum_field, size_field};
-    let parts = lower_parts(file, "tar")?;
+    let parts = lower_parts(&mut file, "tar")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "tar")?;
     let mut entries = Vec::new();
@@ -182,10 +182,10 @@ fn entry_of(x: &Built) -> crate::format::zip::Entry<'_> {
 }
 
 #[allow(clippy::too_many_lines)]
-pub(super) fn lower_zip(file: &UdFile) -> Result<Vec<u8>> {
+pub(super) fn lower_zip(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::gzip::{self, Deflater};
     use crate::format::zip::{self as z, Common, Descriptor, End};
-    let parts = lower_parts(file, "zip")?;
+    let parts = lower_parts(&mut file, "zip")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "zip")?;
     let mut out = Vec::new();

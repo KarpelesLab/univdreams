@@ -176,7 +176,7 @@ pub fn compile(source: &str) -> Result<Vec<u8>, JsError> {
             .map_err(|e| JsError::new(&with_warnings(&format!("lower to raw: {e}"), &warnings))),
         // Firmware containers (Intel HEX, S-records, gzip, …).
         container if crate::translate::compile::lower_container::FORMATS.contains(&container) => {
-            crate::translate::compile::lower_any(&ast)
+            crate::translate::compile::lower_any_owned(ast)
                 .map_err(|e| JsError::new(&with_warnings(&e.to_string(), &warnings)))
         }
         other => Err(JsError::new(&format!(

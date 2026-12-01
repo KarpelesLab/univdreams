@@ -6,8 +6,8 @@ use crate::ast::{UdFile, Value};
 use crate::format::lzma::Props;
 use crate::format::uefi::{self as u, Codec, FileHeader, FvHeader, SectionHeader};
 
-pub(super) fn lower_capsule(file: &UdFile) -> Result<Vec<u8>> {
-    let parts = lower_parts(file, "uefi_capsule")?;
+pub(super) fn lower_capsule(mut file: UdFile) -> Result<Vec<u8>> {
+    let parts = lower_parts(&mut file, "uefi_capsule")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "uefi_capsule")?;
     let guid = guid(&b, "guid")?;
@@ -27,8 +27,8 @@ pub(super) fn lower_capsule(file: &UdFile) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub(super) fn lower_image(file: &UdFile) -> Result<Vec<u8>> {
-    let parts = lower_parts(file, "uefi_image")?;
+pub(super) fn lower_image(mut file: UdFile) -> Result<Vec<u8>> {
+    let parts = lower_parts(&mut file, "uefi_image")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "uefi_image")?;
     let mut out = Vec::new();
@@ -66,8 +66,8 @@ fn data(f: &Fields, mem: &Memory, name: &str) -> Result<Vec<u8>> {
 }
 
 #[allow(clippy::too_many_lines)]
-pub(super) fn lower_volume(file: &UdFile) -> Result<Vec<u8>> {
-    let parts = lower_parts(file, "uefi_fv")?;
+pub(super) fn lower_volume(mut file: UdFile) -> Result<Vec<u8>> {
+    let parts = lower_parts(&mut file, "uefi_fv")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "uefi_fv")?;
     let mut block_map = Vec::new();

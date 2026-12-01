@@ -17,8 +17,8 @@ pub(super) fn lzma_props(s: &Fields) -> Result<Props> {
     })
 }
 
-pub(super) fn lower_lzma(file: &UdFile) -> Result<Vec<u8>> {
-    let parts = lower_parts(file, "lzma")?;
+pub(super) fn lower_lzma(mut file: UdFile) -> Result<Vec<u8>> {
+    let parts = lower_parts(&mut file, "lzma")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "lzma")?;
     let payload = mem
@@ -38,9 +38,9 @@ pub(super) fn lower_lzma(file: &UdFile) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub(super) fn lower_trx(file: &UdFile) -> Result<Vec<u8>> {
+pub(super) fn lower_trx(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::trx::Trx;
-    let parts = lower_parts(file, "trx")?;
+    let parts = lower_parts(&mut file, "trx")?;
     let b = Fields::build(&file.module, "trx")?;
     let version: u16 = b.int_as("version")?;
     let n = if version == 2 { 4 } else { 3 };
@@ -91,9 +91,9 @@ pub(super) fn lower_trx(file: &UdFile) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub(super) fn lower_dfu(file: &UdFile) -> Result<Vec<u8>> {
+pub(super) fn lower_dfu(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::dfu::{DfuSe, Element, Suffix, Target, crc};
-    let parts = lower_parts(file, "dfu")?;
+    let parts = lower_parts(&mut file, "dfu")?;
     let b = Fields::build(&file.module, "dfu")?;
     let mut out = if b.get("targets").is_some() {
         let mut targets = Vec::new();
@@ -168,9 +168,9 @@ pub(super) fn lower_dfu(file: &UdFile) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub(super) fn lower_uf2(file: &UdFile) -> Result<Vec<u8>> {
+pub(super) fn lower_uf2(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::uf2::{Block, DATA};
-    let parts = lower_parts(file, "uf2")?;
+    let parts = lower_parts(&mut file, "uf2")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "uf2")?;
     let entries = b.list("blocks")?;
@@ -221,9 +221,9 @@ fn padded_bytes(b: &Fields, name: &str, len: usize) -> Result<Vec<u8>> {
     Ok(v)
 }
 
-pub(super) fn lower_android_boot(file: &UdFile) -> Result<Vec<u8>> {
+pub(super) fn lower_android_boot(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::android::{BootImage, HEADER_LEN};
-    let parts = lower_parts(file, "android_boot")?;
+    let parts = lower_parts(&mut file, "android_boot")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "android_boot")?;
     let image = |name: &str| mem.part(name).unwrap_or_default();
@@ -270,10 +270,10 @@ pub(super) fn lower_android_boot(file: &UdFile) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub(super) fn lower_xz(file: &UdFile) -> Result<Vec<u8>> {
+pub(super) fn lower_xz(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::lzma::liblzma::Options;
     use crate::format::xz;
-    let parts = lower_parts(file, "xz")?;
+    let parts = lower_parts(&mut file, "xz")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "xz")?;
     let payload = mem
@@ -300,9 +300,9 @@ pub(super) fn lower_xz(file: &UdFile) -> Result<Vec<u8>> {
     xz::encode(payload, check, &opts).ok_or_else(|| b.error("`check` is 0, 1, 4 or 10"))
 }
 
-pub(super) fn lower_bzip2(file: &UdFile) -> Result<Vec<u8>> {
+pub(super) fn lower_bzip2(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::bzip2;
-    let parts = lower_parts(file, "bzip2")?;
+    let parts = lower_parts(&mut file, "bzip2")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "bzip2")?;
     let payload = mem
@@ -332,9 +332,9 @@ fn bytes_or_part(f: &Fields, mem: &Memory, name: &str) -> Result<Vec<u8>> {
     }
 }
 
-pub(super) fn lower_pci_rom(file: &UdFile) -> Result<Vec<u8>> {
+pub(super) fn lower_pci_rom(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::tiano::{self, Version};
-    let parts = lower_parts(file, "pci_rom")?;
+    let parts = lower_parts(&mut file, "pci_rom")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "pci_rom")?;
     let mut out = Vec::new();

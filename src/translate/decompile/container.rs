@@ -122,7 +122,7 @@ const FULL_CHECK: usize = 4 << 20;
 /// print-and-parse check of the container's own fields, and the AST is
 /// lowered as it is.
 fn compiles_back(ast: &UdFile, bytes: &[u8]) -> bool {
-    use crate::translate::compile::{lower_any, parse};
+    use crate::translate::compile::{lower_any, lower_any_owned, parse};
     if bytes.len() > FULL_CHECK {
         let outline = outline(ast);
         return parse(&crate::ast::emit(&outline)).is_ok_and(|p| p == outline)
@@ -131,7 +131,7 @@ fn compiles_back(ast: &UdFile, bytes: &[u8]) -> bool {
     let text = crate::ast::emit(ast);
     parse(&text)
         .ok()
-        .and_then(|parsed| lower_any(&parsed).ok())
+        .and_then(|parsed| lower_any_owned(parsed).ok())
         .is_some_and(|out| out == bytes)
 }
 
