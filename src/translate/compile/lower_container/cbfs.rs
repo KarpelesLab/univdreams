@@ -27,10 +27,9 @@ fn compressed(f: &Fields, mem: &Memory, compression: u32) -> Result<(Vec<u8>, us
             return Ok((kept, payload.len()));
         }
     }
-    match compression {
-        c::COMPRESS_LZMA => Ok((c::lzma_compress(&payload), payload.len())),
-        _ => Err(f.error("no LZ4 compressor: an edited LZ4-compressed payload can't be stored")),
-    }
+    c::compress(compression, &payload)
+        .map(|s| (s, payload.len()))
+        .ok_or_else(|| f.error(format!("no compressor for compression {compression}")))
 }
 
 fn codec(f: &Fields) -> Result<u32> {

@@ -190,7 +190,7 @@ fn compressed(
         "lz4"
     };
     e.push(field("codec", Value::String(codec.into())));
-    if compression != c::COMPRESS_LZMA || c::lzma_compress(&out) != stream {
+    if c::compress(compression, &out).as_deref() != Some(stream) {
         let s = format!("{name}.stream");
         b.raw_part(&s, stream);
         e.push(field("stream", Value::String(s)));

@@ -694,14 +694,12 @@ fn cbfs_sample(code: &[u8], text: &[u8]) -> Vec<u8> {
         &[],
         &payload,
     ));
-    // An LZ4 frame (one stored block) and free space.
-    let mut lz4 = univdreams::format::lz4::FRAME_MAGIC.to_vec();
-    lz4.extend([0x60, 0x70, 0x73]);
-    lz4.extend(0x8000_0005u32.to_le_bytes());
-    lz4.extend(b"bmp!!");
-    lz4.extend(0u32.to_le_bytes());
+    // An LZ4 frame as cbfstool writes it, and free space.
+    let logo = b"BM logo pixels, logo pixels; ".repeat(6);
+    let lz4 = univdreams::format::lz4::compress_frame_cbfstool(&logo);
+    assert!(lz4.len() < logo.len());
     let mut comp = 2u32.to_be_bytes().to_vec();
-    comp.extend(5u32.to_be_bytes());
+    comp.extend(u32::try_from(logo.len()).unwrap().to_be_bytes());
     img.extend(cbfs_file(
         "logo.bmp",
         0x50,
@@ -714,8 +712,8 @@ fn cbfs_sample(code: &[u8], text: &[u8]) -> Vec<u8> {
 }
 
 /// coreboot file systems: stages, payload segments and files
-/// compressed as cbfstool does are re-made; an LZ4 stream is kept and
-/// shown decoded; an edited file is compressed afresh.
+/// compressed as cbfstool does (LZMA and LZ4) are re-made; edited files
+/// are compressed afresh.
 #[test]
 fn cbfs_files_stages_and_payloads() {
     let code: Vec<u8> = b"\x55\x89\xe5\x31\xc0\x5d\xc3".repeat(40);
@@ -727,7 +725,6 @@ fn cbfs_files_stages_and_payloads() {
         "name: \"fallback/romstage\"",
         "codec: \"lzma\"",
         "codec: \"lz4\"",
-        "stream: \"logo.bmp.stream\"",
         "load: 0xfff00000",
         "load_addr: 0x800000",
         "fill: 0xff",
@@ -737,8 +734,8 @@ fn cbfs_files_stages_and_payloads() {
     ] {
         assert!(out.contains(want), "{want} missing:\n{out}");
     }
-    // Only the LZ4 stream is kept; decompressed sizes are derived.
-    assert_eq!(out.matches("stream: \"").count(), 1, "{out}");
+    // No stream is kept; decompressed sizes are derived.
+    assert!(!out.contains("stream: \""), "{out}");
     assert!(!out.contains("decompressed_size"), "{out}");
     // Edit the compressed config text: it is compressed afresh.
     let edited = out.replace(
@@ -751,10 +748,14 @@ fn cbfs_files_stages_and_payloads() {
         edited
     };
     assert_ne!(changed, out);
+    // And the LZ4-compressed logo.
+    let changed = changed.replacen("0x6c, 0x6f, 0x67, 0x6f", "0x4c, 0x4f, 0x47, 0x4f", 1);
+    assert!(changed.contains("0x4c, 0x4f, 0x47, 0x4f"));
     let rebuilt = lower_any(&parse(&changed).unwrap()).unwrap();
     assert_ne!(rebuilt, img);
     let again = univdreams::ast::emit(&decompile_container(&rebuilt, None).unwrap());
-    assert_eq!(again.matches("stream: \"").count(), 1, "{again}");
+    assert!(!again.contains("stream: \""), "{again}");
+    assert!(again.contains("0x4c, 0x4f, 0x47, 0x4f"), "{again}");
 }
 
 /// A PCI ROM image header with its `PCIR` at 0x1C.

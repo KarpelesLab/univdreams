@@ -283,6 +283,17 @@ pub fn lzma_compress(data: &[u8]) -> Vec<u8> {
     lzma::encode_alone_fb(data, &props, 273)
 }
 
+/// What cbfstool writes for `data` compressed with `compression`
+/// (LZMA or LZ4), `None` for another compression.
+#[must_use]
+pub fn compress(compression: u32, data: &[u8]) -> Option<Vec<u8>> {
+    match compression {
+        COMPRESS_LZMA => Some(lzma_compress(data)),
+        COMPRESS_LZ4 => Some(crate::format::lz4::compress_frame_cbfstool(data)),
+        _ => None,
+    }
+}
+
 /// Decompress CBFS data compressed with `compression`; `None` if it
 /// doesn't decode exactly (the whole of `data`).
 #[must_use]
