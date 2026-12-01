@@ -88,9 +88,9 @@ struct Unpacked {
 }
 
 /// Undo an `ENCRYPT-COMPRESS-METHOD` with a published scheme: the
-/// high digit the compression (`A` Simos LZSS, `1` legacy Simos), the
-/// low one the encryption (`0` none, `A` AES-128 under one of the
-/// known keys, `1` Simos XOR). A decryption counts only when the
+/// high digit the compression (`A` Simos LZSS, `1` legacy Simos, `0`
+/// none), the low one the encryption (`0` none, `A` AES-128 under one
+/// of the known keys, `1` Simos XOR). A decryption counts only when the
 /// result decompresses to the size the data block declares (or the
 /// stream's header does), the stream ending in at most 15 zero bytes.
 fn unpack(method: Option<&str>, bytes: &[u8], size: Option<u64>) -> Option<Unpacked> {
@@ -111,6 +111,16 @@ fn unpack(method: Option<&str>, bytes: &[u8], size: Option<u64>) -> Option<Unpac
             }
         }
         (b'1', b'1') => tries.push((vec![text("crypt", "xor")], vw::simos_xor(bytes))),
+        // Nothing to check an uncompressed block against: the XOR
+        // counts when it uncovers erased or zeroed flash.
+        (b'0', b'1') => {
+            let data = vw::simos_xor(bytes);
+            return (blank(&data) > 2 * blank(bytes).max(bytes.len() / 64)).then(|| Unpacked {
+                data,
+                fields: vec![text("crypt", "xor")],
+                kept: None,
+            });
+        }
         _ => return None,
     }
     for (mut fields, stream) in tries {
@@ -140,6 +150,14 @@ fn unpack(method: Option<&str>, bytes: &[u8], size: Option<u64>) -> Option<Unpac
         }
     }
     None
+}
+
+/// How many of the first 64 KiB of `data` are `0x00` or `0xFF`.
+fn blank(data: &[u8]) -> usize {
+    data.iter()
+        .take(1 << 16)
+        .filter(|&&b| b == 0 || b == 0xFF)
+        .count()
 }
 
 /// A zlib stream (the format's compression 1 when the data starts like
@@ -191,7 +209,18 @@ pub(super) fn sgo(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
             int("check", u16::from_be_bytes(k.checksum)),
         ];
         let zlib = (k.format >> 4 == 1).then(|| sgo_zlib(&k.data)).flatten();
-        let shown = zlib.as_ref().map_or(k.data.len(), |(out, _)| out.len());
+        // The format byte is an ODX `ENCRYPT-COMPRESS-METHOD`.
+        let unpacked = (zlib.is_none() && k.format != 0)
+            .then(|| {
+                let method = format!("{:02X}", k.format);
+                unpack(Some(&method), &k.data, Some(k.size.into()))
+            })
+            .flatten();
+        let shown = match (&zlib, &unpacked) {
+            (Some((out, _)), _) => out.len(),
+            (_, Some(u)) => u.data.len(),
+            _ => k.data.len(),
+        };
         if k.size as usize != shown {
             e.push(int("size", k.size));
         }
@@ -199,6 +228,14 @@ pub(super) fn sgo(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
             e.push(field("zlib", super::byte_list(&k.data[..2])));
             e.push(int("level", *level));
             b.part(&name, k.addr.into(), out);
+        } else if let Some(u) = unpacked {
+            b.part(&name, k.addr.into(), &u.data);
+            e.extend(u.fields);
+            if let Some(stream) = u.kept {
+                let s = format!("{name}.stream");
+                b.raw_part(&s, &stream);
+                e.push(field("stream", Value::String(s)));
+            }
         } else if k.format == 0 {
             b.part(&name, k.addr.into(), &k.data);
         } else {

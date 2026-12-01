@@ -144,7 +144,7 @@ pub(super) fn lower_sgo(mut file: UdFile) -> Result<Vec<u8>> {
                 z.extend(vw::adler32(shown).to_be_bytes());
                 z
             }
-            None => shown.to_vec(),
+            None => pack(&e, &mem, shown)?,
         };
         let check: u16 = e.int_as("check")?;
         blocks.push(SgoBlock {

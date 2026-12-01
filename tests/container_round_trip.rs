@@ -1015,6 +1015,9 @@ fn odx_blocks_are_unpacked() {
     let a0 = lzss_encode(&code[..1500]);
     let header = [0xA5, 12, 4, 0, 0, 0, 0, 0, 0, 0, 0];
     let s11 = simos_xor(&simos_literals(&header, &code[..700]));
+    let mut erased = vec![0xFF; 600];
+    erased.extend_from_slice(&code[..400]);
+    let x01 = simos_xor(&erased);
     let block = |id: &str, method: &str, data: &[u8]| {
         format!(
             "<FLASHDATA ID=\"{id}\"><SHORT-NAME>{id}</SHORT-NAME>\
@@ -1031,12 +1034,13 @@ fn odx_blocks_are_unpacked() {
     };
     let odx = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ODX>\n<DATABLOCKS>\n{}{}</DATABLOCKS>\n\
-         <FLASHDATAS>\n{}{}{}</FLASHDATAS>\n</ODX>\n",
+         <FLASHDATAS>\n{}{}{}{}</FLASHDATAS>\n</ODX>\n",
         datablock("FD_AA", code.len()),
         datablock("FD_A0", 1500),
         block("FD_AA", "AA", &aa),
         block("FD_A0", "A0", &a0),
         block("FD_11", "11", &s11),
+        block("FD_01", "01", &x01),
     );
     let ast = round_trip(odx.as_bytes(), "odx", None);
     let out = univdreams::ast::emit(&ast);
@@ -1053,7 +1057,12 @@ fn odx_blocks_are_unpacked() {
     }
     assert!(!out.contains("FD_AA.stream"), "{out}");
     // The payloads are the code.
-    for (name, len) in [("FD_AA", code.len()), ("FD_A0", 1500), ("FD_11", 700)] {
+    for (name, len) in [
+        ("FD_AA", code.len()),
+        ("FD_A0", 1500),
+        ("FD_11", 700),
+        ("FD_01", 1000),
+    ] {
         let raw: usize = section(&ast, name)
             .iter()
             .map(|i| match i {
