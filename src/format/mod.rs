@@ -20,6 +20,9 @@
 //!   inflate; [`deflate`] reproduces zlib's and GNU gzip's streams), [`dtb`] (flattened device trees), [`uimage`] (U-Boot
 //!   legacy images), [`mbn`] (Qualcomm MBN), [`uefi`] (UEFI capsules, flash
 //!   images and firmware volumes).
+//! * [`ar`] — Unix `ar` archives (`.a`, `.deb`); [`tar`] — tar
+//!   archives; [`trx`] — Broadcom TRX images; [`dfu`] — USB DFU
+//!   and ST DfuSe files; [`uf2`] — UF2 block files.
 //! * [`tiano`] — EFI 1.1 and Tiano compression (UEFI compression
 //!   sections), matching EDK2's compressors byte for byte.
 //! * [`lzma`] — LZMA ".lzma alone" streams: decoding, an encoder
@@ -33,7 +36,9 @@
 //! and four single-file crates was more granularity than the
 //! project's scope warranted.
 
+pub mod ar;
 pub mod deflate;
+pub mod dfu;
 pub mod dtb;
 pub mod elf;
 pub mod evm;
@@ -47,10 +52,13 @@ pub mod pe;
 pub mod raw;
 pub mod solana;
 pub mod srec;
+pub mod tar;
 pub mod text_records;
 pub mod tiano;
 pub mod titxt;
+pub mod trx;
 pub mod uefi;
+pub mod uf2;
 pub mod uimage;
 pub mod wasm;
 pub mod xz;

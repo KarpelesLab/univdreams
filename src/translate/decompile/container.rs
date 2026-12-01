@@ -42,6 +42,8 @@ use std::collections::HashMap;
 use crate::ast::{Field, Item, Module, UdFile, Value};
 use crate::format::text_records::Case;
 
+mod archive;
+mod firmware;
 mod uefi;
 
 /// Containers nested deeper than this are kept as bytes.
@@ -64,6 +66,14 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
         || bytes.starts_with(&crate::format::dtb::MAGIC.to_be_bytes())
         || bytes.starts_with(&crate::format::uimage::MAGIC.to_be_bytes())
         || crate::format::mbn::Mbn::parse(bytes).is_some()
+        || bytes.starts_with(crate::format::ar::MAGIC)
+        || bytes.starts_with(&crate::format::trx::MAGIC)
+        || crate::format::dfu::Suffix::parse(bytes).is_some()
+        || crate::format::uf2::Block::parse(bytes).is_some()
+        || firmware::lzma_header(bytes)
+        || bytes
+            .get(..512)
+            .is_some_and(|h| crate::format::tar::is_header(h.try_into().expect("512 bytes")))
         || looks_like_uefi(bytes)
 }
 
@@ -187,9 +197,15 @@ const FORMATS: &[(&str, ParseFn)] = &[
     ("uimage", uimage),
     ("dtb", dtb),
     ("mbn", mbn),
+    ("ar", archive::ar),
+    ("trx", firmware::trx),
+    ("dfu", firmware::dfu),
+    ("uf2", firmware::uf2),
+    ("tar", archive::tar),
     ("ihex", ihex),
     ("srec", srec),
     ("titxt", titxt),
+    ("lzma", firmware::lzma),
     ("uefi_image", uefi::image),
 ];
 

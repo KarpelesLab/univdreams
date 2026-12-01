@@ -1,0 +1,212 @@
+//! Lower `.lzma` streams and Broadcom TRX images (see the decompile
+//! side, `decompile::container::firmware`).
+
+use super::{Fields, Memory, Result, blob, lower_parts};
+use crate::ast::{UdFile, Value};
+use crate::format::lzma::{self, Props};
+
+/// LZMA props from `lc`/`lp`/`pb`/`dict_size`, defaulting to EDK2's.
+pub(super) fn lzma_props(s: &Fields) -> Result<Props> {
+    Ok(Props {
+        lc: s.opt_int("lc")?.map_or(Ok(3), |_| s.int_as("lc"))?,
+        lp: s.opt_int("lp")?.map_or(Ok(0), |_| s.int_as("lp"))?,
+        pb: s.opt_int("pb")?.map_or(Ok(2), |_| s.int_as("pb"))?,
+        dict_size: s
+            .opt_int("dict_size")?
+            .map_or(Ok(1 << 24), |_| s.int_as("dict_size"))?,
+    })
+}
+
+pub(super) fn lower_lzma(file: &UdFile) -> Result<Vec<u8>> {
+    let parts = lower_parts(file, "lzma")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "lzma")?;
+    let payload = mem
+        .part("payload")
+        .ok_or_else(|| b.error("no `payload` section"))?;
+    let props = lzma_props(&b)?;
+    // The kept stream while it still decodes to the payload, else the
+    // payload compressed afresh.
+    let kept = mem.part("stream").filter(|s| {
+        lzma::decode_alone(s).is_some_and(|(_, out, n)| out == payload && n == s.len())
+    });
+    let mut out = match kept {
+        Some(s) => s.to_vec(),
+        None => lzma::encode_alone(payload, &props),
+    };
+    out.extend(blob(&b, &mem, "trailer")?);
+    Ok(out)
+}
+
+pub(super) fn lower_trx(file: &UdFile) -> Result<Vec<u8>> {
+    use crate::format::trx::Trx;
+    let parts = lower_parts(file, "trx")?;
+    let b = Fields::build(&file.module, "trx")?;
+    let version: u16 = b.int_as("version")?;
+    let n = if version == 2 { 4 } else { 3 };
+    let partitions: Vec<&[u8]> = parts
+        .iter()
+        .filter(|p| p.name.starts_with("partition_"))
+        .map(|p| p.bytes.as_slice())
+        .collect();
+    let mut t = Trx {
+        len: 0,
+        crc: 0,
+        flags: b.int_as("flags")?,
+        version,
+        offsets: vec![0; n],
+    };
+    let mut at = t.header_len();
+    for (slot, p) in t.offsets.iter_mut().zip(&partitions) {
+        *slot = at;
+        at += u32::try_from(p.len()).map_err(|_| b.error("partition over 4 GiB"))?;
+    }
+    if b.get("offsets").is_some() {
+        t.offsets.clear();
+        for v in b.list("offsets")? {
+            match v {
+                Value::Int(o) => t
+                    .offsets
+                    .push(u32::try_from(*o).map_err(|_| b.error("offset over 32 bits"))?),
+                _ => return Err(b.error("`offsets` holds integers")),
+            }
+        }
+    }
+    t.len = match b.opt_int("len")? {
+        Some(_) => b.int_as("len")?,
+        None => at,
+    };
+    let mut out = t.header();
+    for p in &partitions {
+        out.extend_from_slice(p);
+    }
+    let end = (t.len as usize).min(out.len());
+    let crc = if b.get("crc").is_some() {
+        b.int_as("crc")?
+    } else {
+        !crate::format::gzip::crc32(&out[12..end])
+    };
+    out[8..12].copy_from_slice(&crc.to_le_bytes());
+    out.extend(blob(&b, &Memory(&parts), "trailer")?);
+    Ok(out)
+}
+
+pub(super) fn lower_dfu(file: &UdFile) -> Result<Vec<u8>> {
+    use crate::format::dfu::{DfuSe, Element, Suffix, Target, crc};
+    let parts = lower_parts(file, "dfu")?;
+    let b = Fields::build(&file.module, "dfu")?;
+    let mut out = if b.get("targets").is_some() {
+        let mut targets = Vec::new();
+        for v in b.list("targets")? {
+            let e = b.entry(v)?;
+            let mut elements = Vec::new();
+            for el in e.list("elements")? {
+                let Value::String(name) = el else {
+                    return Err(e.error("`elements` names parts"));
+                };
+                let p = parts
+                    .iter()
+                    .find(|p| &p.name == name)
+                    .ok_or_else(|| e.error(format!("no part `{name}`")))?;
+                elements.push(Element {
+                    addr: u32::try_from(p.addr)
+                        .map_err(|_| e.error(format!("`{name}` is past 4 GiB")))?,
+                    data: p.bytes.clone(),
+                });
+            }
+            let mut name = vec![0u8; 255];
+            let given = e
+                .text_or_bytes("name")?
+                .ok_or_else(|| e.error("missing field `name`"))?;
+            name.get_mut(..given.len())
+                .ok_or_else(|| e.error("`name` is longer than 255 bytes"))?
+                .copy_from_slice(&given);
+            let mut t = Target {
+                alternate: e.int_as("alternate")?,
+                named: e.int_as("named")?,
+                name,
+                size: 0,
+                elements,
+            };
+            t.size = match e.opt_int("size")? {
+                Some(_) => e.int_as("size")?,
+                None => t.derived_size(),
+            };
+            targets.push(t);
+        }
+        let mut d = DfuSe {
+            version: b.int_as("dfuse_version")?,
+            image_size: 0,
+            targets,
+        };
+        let image = d.write_to_vec();
+        d.image_size = match b.opt_int("image_size")? {
+            Some(_) => b.int_as("image_size")?,
+            None => u32::try_from(image.len()).map_err(|_| b.error("image over 4 GiB"))?,
+        };
+        d.write_to_vec()
+    } else {
+        Memory(&parts)
+            .part("firmware")
+            .ok_or_else(|| b.error("no `firmware` section"))?
+            .to_vec()
+    };
+    let mut s = Suffix {
+        device: b.int_as("device")?,
+        product: b.int_as("product")?,
+        vendor: b.int_as("vendor")?,
+        dfu_version: b.int_as("dfu_version")?,
+        length: 16,
+        crc: 0,
+    };
+    out.extend_from_slice(&s.write_to_vec()[..12]);
+    s.crc = match b.opt_int("crc")? {
+        Some(_) => b.int_as("crc")?,
+        None => crc(&out),
+    };
+    out.extend_from_slice(&s.crc.to_le_bytes());
+    Ok(out)
+}
+
+pub(super) fn lower_uf2(file: &UdFile) -> Result<Vec<u8>> {
+    use crate::format::uf2::{Block, DATA};
+    let parts = lower_parts(file, "uf2")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "uf2")?;
+    let entries = b.list("blocks")?;
+    let mut total = 0u64;
+    for v in entries {
+        total += b.entry(v)?.int("count")?;
+    }
+    let total = u32::try_from(total).map_err(|_| b.error("over 2^32 blocks"))?;
+    let mut out = Vec::new();
+    let mut index = 0u32;
+    for v in entries {
+        let e = b.entry(v)?;
+        let (start, len) = (e.int("addr")?, e.int("len")?);
+        for c in 0..e.int("count")? {
+            let addr = start + c * len;
+            let data = super::read_mem(&mem, &e, addr, len)?.to_vec();
+            let pad = match e.get("pad") {
+                Some(_) => e.bytes("pad")?,
+                None => vec![0; DATA.saturating_sub(data.len())],
+            };
+            let block = Block {
+                flags: e.int_as("flags")?,
+                addr: u32::try_from(addr).map_err(|_| e.error("address past 4 GiB"))?,
+                block_no: e
+                    .opt_int("block_no")?
+                    .map_or(Ok(index), |_| e.int_as("block_no"))?,
+                num_blocks: e
+                    .opt_int("num_blocks")?
+                    .map_or(Ok(total), |_| e.int_as("num_blocks"))?,
+                family: e.int_as("family")?,
+                data,
+                pad,
+            };
+            out.extend(block.write_to_vec());
+            index += 1;
+        }
+    }
+    Ok(out)
+}

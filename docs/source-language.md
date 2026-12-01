@@ -59,7 +59,7 @@ The friendly fields at the top (`arch`, `abi`, etc.) reflect interpretation of t
 
 ### Firmware containers
 
-Files that wrap other images (`format: "ihex"`, `"srec"`, `"titxt"`, `"gzip"`, `"dtb"`, `"uimage"`, `"mbn"`, `"uefi_capsule"`, `"uefi_image"`, `"uefi_fv"`) describe the wrapping in `build` and nest each payload: `build.parts.<name>` holds the payload's own `@module` fields, and `@section("<name>", addr) { … }` its items. Together they are a complete `.ud` file of their own — an ELF, a PE, a raw image, another container — lowered as such and placed back by the container:
+Files that wrap other images (`format: "ihex"`, `"srec"`, `"titxt"`, `"gzip"`, `"dtb"`, `"uimage"`, `"mbn"`, `"ar"`, `"tar"`, `"trx"`, `"lzma"`, `"dfu"`, `"uf2"`, `"uefi_capsule"`, `"uefi_image"`, `"uefi_fv"`) describe the wrapping in `build` and nest each payload: `build.parts.<name>` holds the payload's own `@module` fields, and `@section("<name>", addr) { … }` its items. Together they are a complete `.ud` file of their own — an ELF, a PE, a raw image, another container — lowered as such and placed back by the container:
 
 ```ud
 @module {
@@ -91,6 +91,12 @@ Files that wrap other images (`format: "ihex"`, `"srec"`, `"titxt"`, `"gzip"`, `
 ```
 
 Derived values (record checksums, CRCs, lengths, a device tree's block offsets) are written only when the file's differ from what the payload gives, so an edited payload gets fresh ones (an MBN's header words are kept as written). A gzip stream is re-made by the compressor (`zlib` or GNU `gzip`, at `level`) that reproduces it; when none does, it is kept as a `deflate` part of bytes.
+
+An `ar` archive (`format: "ar"`, `.a` and `.deb` files) lists its `members` with their header fields as text, and a tar archive (`"tar"`) its `entries` with their header fields as NUL-padded text (the size and header checksum derived); each member's data is a part, named after it, decompiled as what it is.
+
+A Broadcom TRX image (`"trx"`) is its flags and version and its partitions, parts `partition_<n>` (the offsets, length and CRC derived). An `.lzma` stream (`"lzma"`, LZMA SDK's 13-byte header) is its properties (`lc`, `lp`, `pb`, `dict_size` when not EDK2's defaults) and the decompressed `payload`; `codec: "lzma"` says the LZMA SDK's encoder re-makes the stream, else it is kept as part `stream` and used while it still decodes to the payload.
+
+A USB DFU file (`"dfu"`) is its suffix fields (the CRC derived) and the firmware, part `firmware`; an ST DfuSe file lists its `targets`, each element a part `target_<t>_<e>` at its load address. A UF2 file (`"uf2"`) is runs of `blocks` (address, payload length, count, flags, family ID; block numbers derived) over contiguous `segment_<n>` parts, as Intel HEX records are.
 
 UEFI firmware nests three formats. A capsule (`"uefi_capsule"`) is its header fields and the flash image, part `image`. A flash image (`"uefi_image"`) is a `layout` of the firmware volumes found in it (parts `fv_<n>`, at their flash offset), runs of one byte (`fill`, `len`), and the bytes between, named after the Intel flash descriptor region they fall in (`descriptor`, `me`, `gbe`, `bios`, …). A firmware volume (`"uefi_fv"`) is its header fields and its FFS files; each file's sections are a tree in `build.files`, and each leaf — a PE32 image, a TE image, raw data, a nested volume — is a part named after its place (`f12.0`: file 12, section 0) decompiled as what it is:
 

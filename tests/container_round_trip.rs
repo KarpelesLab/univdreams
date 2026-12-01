@@ -186,3 +186,197 @@ fn mbn_code_is_a_payload() {
     assert!(out.contains("@section(\"code\", 0x8000)"), "{out}");
     assert!(out.contains("bx lr"), "{out}");
 }
+
+/// A tar header for `name` holding `size` bytes, as GNU tar writes it.
+fn tar_header(name: &str, size: usize) -> Vec<u8> {
+    use univdreams::format::tar;
+    let mut h = [0u8; 512];
+    h[..name.len()].copy_from_slice(name.as_bytes());
+    h[100..108].copy_from_slice(b"0000644\0");
+    h[124..136].copy_from_slice(&tar::size_field(size as u64).unwrap());
+    h[136..148].copy_from_slice(b"14571326450\0");
+    h[156] = b'0';
+    h[257..265].copy_from_slice(b"ustar  \0");
+    h[265..269].copy_from_slice(b"root");
+    let sum = tar::checksum(&h);
+    h[148..156].copy_from_slice(&tar::checksum_field(sum));
+    h.to_vec()
+}
+
+/// A `.deb`: an `ar` archive whose members are text and a gzipped tar
+/// holding an ELF.
+#[test]
+fn deb_members_are_decompiled() {
+    let elf = fixture("hello-gcc13-O0.gz");
+    let elf = univdreams::format::gzip::GzipFile::parse(&elf)
+        .unwrap()
+        .payload;
+    let mut tar = tar_header("./usr/bin/hello", elf.len());
+    tar.extend_from_slice(&elf);
+    tar.resize(tar.len().next_multiple_of(512), 0);
+    tar.extend(tar_header("./etc/motd", 3));
+    tar.extend_from_slice(b"hi\n");
+    tar.resize(tar.len().next_multiple_of(512) + 1024, 0);
+    let mut gz = vec![0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3];
+    gz.extend(univdreams::format::gzip::deflate_stored(&tar));
+    gz.extend(univdreams::format::gzip::crc32(&tar).to_le_bytes());
+    gz.extend(u32::try_from(tar.len()).unwrap().to_le_bytes());
+    let mut deb = b"!<arch>\n".to_vec();
+    deb.extend_from_slice(b"debian-binary   1700000000  0     0     100644  4         `\n2.0\n");
+    deb.extend_from_slice(
+        format!(
+            "data.tar.gz     1700000000  0     0     100644  {:<10}`\n",
+            gz.len()
+        )
+        .as_bytes(),
+    );
+    deb.extend_from_slice(&gz);
+    if gz.len() % 2 == 1 {
+        deb.push(b'\n');
+    }
+    let ast = round_trip(&deb, "ar", None);
+    let out = univdreams::ast::emit(&ast);
+    for want in [
+        "name: \"debian-binary\"",
+        "mode: \"100644\"",
+        "@section(\"data.tar.gz\"",
+        "part: \"usr_bin_hello\"",
+        "format: \"tar\"",
+        "name: \"./etc/motd\"",
+        "@section(\"usr_bin_hello\"",
+        "format: \"elf\"",
+        "end: 0x",
+    ] {
+        assert!(out.contains(want), "{want} missing:\n{out}");
+    }
+    // Sizes and header checksums are derived.
+    assert!(!out.contains("chksum:"), "{out}");
+}
+
+/// A TRX image: a loader, an LZMA kernel the LZMA SDK's encoder
+/// re-makes, and a kernel compressed by another encoder, kept as it is
+/// with its payload shown.
+#[test]
+fn trx_partitions_and_lzma_kernels() {
+    use univdreams::format::lzma;
+    let kernel = b"kernel text, kernel text, kernel text".repeat(20);
+    let remade = lzma::encode_alone(&kernel, &lzma::Props::default());
+    // `pinned` (a 16-byte UEFI raw section) by Python's `lzma.compress`.
+    let foreign = [
+        0x5d, 0x00, 0x00, 0x01, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x08,
+        0x00, 0x2f, 0x34, 0x91, 0x11, 0x33, 0x76, 0xcf, 0x3d, 0xd8, 0x92, 0x84, 0xbf, 0x4b, 0x85,
+        0x06, 0xd3, 0xc9, 0x07, 0xff, 0xfb, 0x1f, 0x40, 0x00,
+    ];
+    let parts: [&[u8]; 3] = [b"loader\0\0", &remade, &foreign];
+    let mut bytes = b"HDR0".to_vec();
+    bytes.extend_from_slice(&[0; 8]);
+    bytes.extend_from_slice(&0x0001_0000u32.to_le_bytes());
+    let mut at = 28u32;
+    for p in parts {
+        bytes.extend_from_slice(&at.to_le_bytes());
+        at += u32::try_from(p.len()).unwrap();
+    }
+    for p in parts {
+        bytes.extend_from_slice(p);
+    }
+    bytes[4..8].copy_from_slice(&at.to_le_bytes());
+    let crc = !univdreams::format::gzip::crc32(&bytes[12..]);
+    bytes[8..12].copy_from_slice(&crc.to_le_bytes());
+    let ast = round_trip(&bytes, "trx", None);
+    let out = univdreams::ast::emit(&ast);
+    for want in [
+        "version: 0x1",
+        "format: \"lzma\"",
+        "codec: \"lzma\"",
+        "stream: \"stream\"",
+        "dict_size: 0x10000",
+        "@section(\"partition_2\"",
+    ] {
+        assert!(out.contains(want), "{want} missing:\n{out}");
+    }
+    for unwanted in ["crc:", "offsets:", "len:"] {
+        assert!(!out.contains(unwanted), "{unwanted} present:\n{out}");
+    }
+}
+
+/// An ST DfuSe file: one target, two elements at their addresses.
+#[test]
+fn dfuse_elements_are_parts_at_their_address() {
+    use univdreams::format::dfu::{DfuSe, Element, Suffix, Target, crc};
+    let mut name = vec![0u8; 255];
+    name[..8].copy_from_slice(b"Internal");
+    let mut target = Target {
+        alternate: 0,
+        named: 1,
+        name,
+        size: 0,
+        elements: vec![
+            Element {
+                addr: 0x0800_0000,
+                data: vec![0x11; 100],
+            },
+            Element {
+                addr: 0x0800_4000,
+                data: vec![0x22; 8],
+            },
+        ],
+    };
+    target.size = target.derived_size();
+    let mut d = DfuSe {
+        version: 1,
+        image_size: 0,
+        targets: vec![target],
+    };
+    d.image_size = u32::try_from(d.write_to_vec().len()).unwrap();
+    let mut bytes = d.write_to_vec();
+    let s = Suffix {
+        device: 0x2200,
+        product: 0xDF11,
+        vendor: 0x0483,
+        dfu_version: 0x011A,
+        length: 16,
+        crc: 0,
+    };
+    bytes.extend_from_slice(&s.write_to_vec()[..12]);
+    let c = crc(&bytes);
+    bytes.extend_from_slice(&c.to_le_bytes());
+    let ast = round_trip(&bytes, "dfu", None);
+    let out = univdreams::ast::emit(&ast);
+    for want in [
+        "name: \"Internal\"",
+        "elements: [\"target_0_0\", \"target_0_1\"]",
+        "@section(\"target_0_1\", 0x8004000)",
+    ] {
+        assert!(out.contains(want), "{want} missing:\n{out}");
+    }
+    for unwanted in ["crc:", "size:", "image_size:"] {
+        assert!(
+            !out.lines().any(|l| l.trim_start().starts_with(unwanted)),
+            "{unwanted} present:\n{out}"
+        );
+    }
+}
+
+/// UF2 blocks over one contiguous image make one run.
+#[test]
+fn uf2_blocks_make_runs_over_segments() {
+    use univdreams::format::uf2::{Block, DATA};
+    let mut bytes = Vec::new();
+    for i in 0..3u32 {
+        let b = Block {
+            flags: 0x2000,
+            addr: 0x2000 + i * 256,
+            block_no: i,
+            num_blocks: 3,
+            family: 0x68ED_2B88,
+            data: vec![u8::try_from(i).unwrap(); 256],
+            pad: vec![0; DATA - 256],
+        };
+        bytes.extend(b.write_to_vec());
+    }
+    let ast = round_trip(&bytes, "uf2", None);
+    let out = univdreams::ast::emit(&ast);
+    assert!(out.contains("count: 0x3"), "{out}");
+    assert!(out.contains("@section(\"segment_0\", 0x2000)"), "{out}");
+    assert!(!out.contains("block_no"), "{out}");
+}

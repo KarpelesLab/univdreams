@@ -19,6 +19,8 @@
 use crate::ast::{Field, Item, Module, UdFile, Value};
 use crate::format::text_records::{Case, eol_from_str};
 
+mod archive;
+mod firmware;
 mod uefi;
 
 /// Why a `.ud` file didn't lower.
@@ -62,6 +64,12 @@ pub const FORMATS: &[&str] = &[
     "uefi_capsule",
     "uefi_image",
     "uefi_fv",
+    "ar",
+    "tar",
+    "trx",
+    "dfu",
+    "uf2",
+    "lzma",
 ];
 
 /// Lower `file` with the backend its `@module.format` names.
@@ -90,6 +98,12 @@ pub fn lower_any(file: &UdFile) -> Result<Vec<u8>> {
         "uefi_capsule" => uefi::lower_capsule(file),
         "uefi_image" => uefi::lower_image(file),
         "uefi_fv" => uefi::lower_volume(file),
+        "ar" => archive::lower_ar(file),
+        "tar" => archive::lower_tar(file),
+        "trx" => firmware::lower_trx(file),
+        "dfu" => firmware::lower_dfu(file),
+        "uf2" => firmware::lower_uf2(file),
+        "lzma" => firmware::lower_lzma(file),
         other => Err(ContainerLowerError::UnknownFormat(other.to_string())),
     }
 }
