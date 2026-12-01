@@ -427,8 +427,11 @@ fn sleigh_section_items(
     if sh.characteristics & (IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE) == 0 {
         return None;
     }
-    let (language, context) = pe_sleigh_language(pe.coff.machine)?;
     let va = pe.image_base + u64::from(sh.virtual_address);
+    if pe.coff.machine == IMAGE_FILE_MACHINE_ARM64 {
+        return aarch64_section_items(pe, sec_idx, va, file_off, data);
+    }
+    let (language, context) = pe_sleigh_language(pe.coff.machine)?;
     let modes: Vec<(u64, crate::translate::decompile::sleigh::Mode)> = context
         .into_iter()
         .map(|(field, value)| {
@@ -460,6 +463,68 @@ fn sleigh_section_items(
     }
     Some(items)
 }
+
+/// An AArch64 code section, disassembled with the native decoder (text
+/// from Ghidra's specification): functions at the entry point, exports,
+/// `.pdata` entries and `bl` targets, long runs of fill kept `@raw`.
+fn aarch64_section_items(
+    pe: &PeFile,
+    sec_idx: usize,
+    va: u64,
+    file_off: usize,
+    data: &[u8],
+) -> Option<Vec<Item>> {
+    use crate::translate::decompile::native::{Native, code_items};
+    let known: crate::translate::decompile::sleigh::Known = group_functions_by_section(pe)
+        .remove(&sec_idx)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| (pe.image_base + u64::from(f.rva), f.name))
+        .collect();
+    let mut items = code_items(Native::Aarch64, va, data, &known)?;
+    let to_file = |at: u64| at - va + file_off as u64;
+    for item in &mut items {
+        match item {
+            Item::Function(f) => f.addr = f.addr.map(to_file),
+            Item::Raw { addr, .. } => *addr = to_file(*addr),
+            _ => {}
+        }
+    }
+    Some(items)
+}
+
+/// Function starts from the exception directory (`.pdata`) of an ARM64
+/// image: each 8-byte `RUNTIME_FUNCTION` begins with the function's RVA.
+fn add_pe_pdata(pe: &PeFile, out: &mut std::collections::HashMap<usize, Vec<PeFunctionRecord>>) {
+    const DATA_DIR_EXCEPTION: usize = 3;
+    if pe.coff.machine != IMAGE_FILE_MACHINE_ARM64 {
+        return;
+    }
+    let Some(dir) = pe.data_directories.get(DATA_DIR_EXCEPTION) else {
+        return;
+    };
+    let Some(table) = pe.slice_at_rva(dir.virtual_address, dir.size as usize & !7) else {
+        return;
+    };
+    let mut seen: HashSet<u32> = out.values().flatten().map(|f| f.rva).collect();
+    for entry in table.as_chunks::<8>().0 {
+        let rva = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
+        if rva == 0 || !rva.is_multiple_of(4) || !seen.insert(rva) {
+            continue;
+        }
+        let Some((idx, off)) = rva_to_section(pe, rva) else {
+            continue;
+        };
+        out.entry(idx).or_default().push(PeFunctionRecord {
+            name: format!("sub_{:x}", pe.image_base + u64::from(rva)),
+            section_offset: off,
+            rva,
+        });
+    }
+}
+
+/// `IMAGE_FILE_MACHINE_ARM64`.
+const IMAGE_FILE_MACHINE_ARM64: u16 = 0xaa64;
 
 /// Scan the read-only data sections for sequences of 4-byte
 /// values that look like function pointers (each value lives
@@ -693,6 +758,7 @@ fn group_functions_by_section(
     // stripped DLLs / EXEs.
     add_pe_entry_point(pe, &mut out);
     add_pe_exports(pe, &mut out);
+    add_pe_pdata(pe, &mut out);
     // Walk direct `call` instructions reachable from those entries
     // and treat every target as another function. Stripped PE has
     // no symbol table to lean on; the call graph is the only
@@ -1371,4 +1437,97 @@ fn is_code_function(pe: &PeFile, sym: &CoffSymbol) -> bool {
         sym.storage_class,
         COFF_SYM_CLASS_EXTERNAL | COFF_SYM_CLASS_STATIC
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A PE32+ for ARM64: `.text` at RVA 0x1000 (file 0x200) and a
+    /// `.pdata` naming the functions at 0x1000 and 0x1010.
+    fn arm64_pe() -> Vec<u8> {
+        let mut v = vec![0u8; 0x600];
+        let put = |v: &mut Vec<u8>, at: usize, b: &[u8]| v[at..at + b.len()].copy_from_slice(b);
+        put(&mut v, 0, b"MZ");
+        put(&mut v, 0x3c, &0x40u32.to_le_bytes());
+        put(&mut v, 0x40, b"PE\0\0");
+        // COFF: machine, 2 sections, optional header size, executable.
+        put(&mut v, 0x44, &IMAGE_FILE_MACHINE_ARM64.to_le_bytes());
+        put(&mut v, 0x46, &2u16.to_le_bytes());
+        put(&mut v, 0x54, &0xf0u16.to_le_bytes());
+        put(&mut v, 0x56, &0x22u16.to_le_bytes());
+        let opt = 0x58;
+        put(&mut v, opt, &0x20bu16.to_le_bytes());
+        put(&mut v, opt + 16, &0x1000u32.to_le_bytes()); // entry point
+        put(&mut v, opt + 24, &0x1_4000_0000u64.to_le_bytes());
+        put(&mut v, opt + 32, &0x1000u32.to_le_bytes());
+        put(&mut v, opt + 36, &0x200u32.to_le_bytes());
+        put(&mut v, opt + 56, &0x3000u32.to_le_bytes());
+        put(&mut v, opt + 60, &0x200u32.to_le_bytes());
+        put(&mut v, opt + 108, &16u32.to_le_bytes());
+        // Exception directory: two RUNTIME_FUNCTIONs.
+        put(&mut v, opt + 112 + 3 * 8, &0x2000u32.to_le_bytes());
+        put(&mut v, opt + 112 + 3 * 8 + 4, &16u32.to_le_bytes());
+        let sections: [(&[u8], u32, u32, u32, u32); 2] = [
+            (b".text", 0x20, 0x1000, 0x200, 0x6000_0020),
+            (b".pdata", 0x10, 0x2000, 0x400, 0x4000_0040),
+        ];
+        for (i, (name, vsize, va, ptr, flags)) in sections.into_iter().enumerate() {
+            let at = opt + 0xf0 + i * 40;
+            put(&mut v, at, name);
+            put(&mut v, at + 8, &vsize.to_le_bytes());
+            put(&mut v, at + 12, &va.to_le_bytes());
+            put(&mut v, at + 16, &0x200u32.to_le_bytes());
+            put(&mut v, at + 20, &ptr.to_le_bytes());
+            put(&mut v, at + 36, &flags.to_le_bytes());
+        }
+        let code: [u32; 7] = [
+            0xa9bf_7bfd, // 0x1000: stp x29, x30, [sp, #-16]!
+            0x9400_0004, // 0x1004: bl 0x1014
+            0xa8c1_7bfd, // 0x1008: ldp x29, x30, [sp], #16
+            0xd65f_03c0, // 0x100c: ret
+            0xd65f_03c0, // 0x1010: ret (only `.pdata` names it)
+            0x5280_0540, // 0x1014: mov w0, #42 (only the `bl` names it)
+            0xd65f_03c0, // 0x1018: ret
+        ];
+        for (i, w) in code.iter().enumerate() {
+            put(&mut v, 0x200 + 4 * i, &w.to_le_bytes());
+        }
+        put(&mut v, 0x400, &0x1000u32.to_le_bytes());
+        put(&mut v, 0x408, &0x1010u32.to_le_bytes());
+        v
+    }
+
+    /// ARM64 code is disassembled: functions at the entry point, the
+    /// `.pdata` entries and `bl` targets, and the source compiles back.
+    #[test]
+    fn arm64_code_is_disassembled_into_functions() {
+        let bytes = arm64_pe();
+        let pe = PeFile::parse(&bytes).expect("parses");
+        let verified = decompile_pe_verified(&pe);
+        assert!(verified.opaque.is_none(), "{:?}", verified.opaque);
+        assert!(verified.raw_functions.is_empty());
+        let fns: Vec<(u64, &str, usize)> = verified
+            .ast
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Function(f) => Some((f.addr?, f.name.as_str(), f.body.len())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fns,
+            [
+                (0x200, "_start", 4),
+                (0x210, "sub_140001010", 1),
+                (0x214, "sub_140001014", 2)
+            ]
+        );
+        let text = crate::ast::emit(&verified.ast);
+        assert!(text.contains("@asm(\"ret\", [0xc0, 0x03, 0x5f, 0xd6])"));
+        let parsed = crate::translate::compile::parse(&text).expect("parses back");
+        let rebuilt = crate::translate::compile::lower_to_pe(&parsed).expect("lowers");
+        assert_eq!(rebuilt, bytes);
+    }
 }
