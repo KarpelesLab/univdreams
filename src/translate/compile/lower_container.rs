@@ -19,6 +19,8 @@
 use crate::ast::{Field, Item, Module, UdFile, Value};
 use crate::format::text_records::{Case, eol_from_str};
 
+mod uefi;
+
 /// Why a `.ud` file didn't lower.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -43,8 +45,23 @@ type Result<T, E = ContainerLowerError> = std::result::Result<T, E>;
 
 /// The `@module.format` values [`lower_any`] accepts.
 pub const FORMATS: &[&str] = &[
-    "elf", "pe", "ne", "macho", "wasm", "evm", "raw", "ihex", "srec", "titxt", "gzip", "dtb",
-    "uimage", "mbn",
+    "elf",
+    "pe",
+    "ne",
+    "macho",
+    "wasm",
+    "evm",
+    "raw",
+    "ihex",
+    "srec",
+    "titxt",
+    "gzip",
+    "dtb",
+    "uimage",
+    "mbn",
+    "uefi_capsule",
+    "uefi_image",
+    "uefi_fv",
 ];
 
 /// Lower `file` with the backend its `@module.format` names.
@@ -70,6 +87,9 @@ pub fn lower_any(file: &UdFile) -> Result<Vec<u8>> {
         "dtb" => lower_dtb(file),
         "uimage" => lower_uimage(file),
         "mbn" => lower_mbn(file),
+        "uefi_capsule" => uefi::lower_capsule(file),
+        "uefi_image" => uefi::lower_image(file),
+        "uefi_fv" => uefi::lower_volume(file),
         other => Err(ContainerLowerError::UnknownFormat(other.to_string())),
     }
 }

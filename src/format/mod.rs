@@ -18,7 +18,8 @@
 //! * Firmware containers: [`ihex`] (Intel HEX), [`srec`] (Motorola
 //!   S-records), [`titxt`] (TI-TXT), [`gzip`] (gzip members and
 //!   inflate; [`deflate`] reproduces zlib's and GNU gzip's streams), [`dtb`] (flattened device trees), [`uimage`] (U-Boot
-//!   legacy images), [`mbn`] (Qualcomm MBN).
+//!   legacy images), [`mbn`] (Qualcomm MBN), [`uefi`] (UEFI capsules, flash
+//!   images and firmware volumes).
 //! * [`tiano`] — EFI 1.1 and Tiano compression (UEFI compression
 //!   sections), matching EDK2's compressors byte for byte.
 //! * [`lzma`] — LZMA ".lzma alone" streams: decoding, an encoder
@@ -47,5 +48,6 @@ pub mod srec;
 pub mod text_records;
 pub mod tiano;
 pub mod titxt;
+pub mod uefi;
 pub mod uimage;
 pub mod wasm;

@@ -42,8 +42,10 @@ use std::collections::HashMap;
 use crate::ast::{Field, Item, Module, UdFile, Value};
 use crate::format::text_records::Case;
 
+mod uefi;
+
 /// Containers nested deeper than this are kept as bytes.
-const MAX_DEPTH: usize = 4;
+const MAX_DEPTH: usize = 8;
 
 /// Byte strings up to this size are written inline as lists; larger
 /// ones become a part of their own.
@@ -62,6 +64,16 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
         || bytes.starts_with(&crate::format::dtb::MAGIC.to_be_bytes())
         || bytes.starts_with(&crate::format::uimage::MAGIC.to_be_bytes())
         || crate::format::mbn::Mbn::parse(bytes).is_some()
+        || looks_like_uefi(bytes)
+}
+
+/// A UEFI capsule, firmware volume, or flash image holding one.
+fn looks_like_uefi(bytes: &[u8]) -> bool {
+    use crate::format::uefi;
+    uefi::CapsuleHeader::parse(bytes).is_some()
+        || uefi::FvHeader::parse(bytes).is_some_and(|h| h.is_ffs())
+        || uefi::flash_regions(bytes).is_some()
+        || uefi::find_volumes(bytes).iter().any(|(_, h)| h.is_ffs())
 }
 
 /// Decompile `bytes` as a container, if one of the known formats
@@ -78,13 +90,52 @@ pub fn decompile_container(bytes: &[u8], arch: Option<&str>) -> Option<UdFile> {
     None
 }
 
+/// Containers larger than this are checked without printing and
+/// parsing their payloads' items (see [`compiles_back`]).
+const FULL_CHECK: usize = 4 << 20;
+
 /// Whether `ast`, printed and parsed back, lowers to `bytes`.
+///
+/// For a large container (a 32 MiB flash image prints to half a
+/// gigabyte), printing and parsing everything takes longer than
+/// building it: there the payloads' items — which the decompilers that
+/// made them have checked through text already — are left out of the
+/// print-and-parse check of the container's own fields, and the AST is
+/// lowered as it is.
 fn compiles_back(ast: &UdFile, bytes: &[u8]) -> bool {
+    use crate::translate::compile::{lower_any, parse};
+    if bytes.len() > FULL_CHECK {
+        let outline = outline(ast);
+        return parse(&crate::ast::emit(&outline)).is_ok_and(|p| p == outline)
+            && lower_any(ast).is_ok_and(|out| out == bytes);
+    }
     let text = crate::ast::emit(ast);
-    let Ok(parsed) = crate::translate::compile::parse(&text) else {
-        return false;
-    };
-    crate::translate::compile::lower_any(&parsed).is_ok_and(|out| out == bytes)
+    parse(&text)
+        .ok()
+        .and_then(|parsed| lower_any(&parsed).ok())
+        .is_some_and(|out| out == bytes)
+}
+
+/// `ast` with only its fields and its (nested) sections, no other
+/// items.
+fn outline(ast: &UdFile) -> UdFile {
+    fn sections(items: &[Item]) -> Vec<Item> {
+        items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Section { name, addr, items } => Some(Item::Section {
+                    name: name.clone(),
+                    addr: *addr,
+                    items: sections(items),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+    UdFile {
+        module: ast.module.clone(),
+        items: sections(&ast.items),
+    }
 }
 
 /// Decompile an image found inside a container: an ELF, PE or Mach-O
@@ -130,6 +181,8 @@ type ParseFn = fn(&[u8], &mut Builder) -> Option<Vec<Field>>;
 
 /// Every container format, tried in order.
 const FORMATS: &[(&str, ParseFn)] = &[
+    ("uefi_capsule", uefi::capsule),
+    ("uefi_fv", uefi::volume),
     ("gzip", gzip),
     ("uimage", uimage),
     ("dtb", dtb),
@@ -137,6 +190,7 @@ const FORMATS: &[(&str, ParseFn)] = &[
     ("ihex", ihex),
     ("srec", srec),
     ("titxt", titxt),
+    ("uefi_image", uefi::image),
 ];
 
 /// The container `bytes` parse as, with each payload decompiled, not

@@ -59,7 +59,7 @@ The friendly fields at the top (`arch`, `abi`, etc.) reflect interpretation of t
 
 ### Firmware containers
 
-Files that wrap other images (`format: "ihex"`, `"srec"`, `"titxt"`, `"gzip"`, `"dtb"`, `"uimage"`, `"mbn"`) describe the wrapping in `build` and nest each payload: `build.parts.<name>` holds the payload's own `@module` fields, and `@section("<name>", addr) { … }` its items. Together they are a complete `.ud` file of their own — an ELF, a PE, a raw image, another container — lowered as such and placed back by the container:
+Files that wrap other images (`format: "ihex"`, `"srec"`, `"titxt"`, `"gzip"`, `"dtb"`, `"uimage"`, `"mbn"`, `"uefi_capsule"`, `"uefi_image"`, `"uefi_fv"`) describe the wrapping in `build` and nest each payload: `build.parts.<name>` holds the payload's own `@module` fields, and `@section("<name>", addr) { … }` its items. Together they are a complete `.ud` file of their own — an ELF, a PE, a raw image, another container — lowered as such and placed back by the container:
 
 ```ud
 @module {
@@ -91,6 +91,28 @@ Files that wrap other images (`format: "ihex"`, `"srec"`, `"titxt"`, `"gzip"`, `
 ```
 
 Derived values (record checksums, CRCs, lengths, a device tree's block offsets) are written only when the file's differ from what the payload gives, so an edited payload gets fresh ones (an MBN's header words are kept as written). A gzip stream is re-made by the compressor (`zlib` or GNU `gzip`, at `level`) that reproduces it; when none does, it is kept as a `deflate` part of bytes.
+
+UEFI firmware nests three formats. A capsule (`"uefi_capsule"`) is its header fields and the flash image, part `image`. A flash image (`"uefi_image"`) is a `layout` of the firmware volumes found in it (parts `fv_<n>`, at their flash offset), runs of one byte (`fill`, `len`), and the bytes between, named after the Intel flash descriptor region they fall in (`descriptor`, `me`, `gbe`, `bios`, …). A firmware volume (`"uefi_fv"`) is its header fields and its FFS files; each file's sections are a tree in `build.files`, and each leaf — a PE32 image, a TE image, raw data, a nested volume — is a part named after its place (`f12.0`: file 12, section 0) decompiled as what it is:
+
+```ud
+files: [{
+    name: "52C05B14-0B98-496C-BC3B-04B50211D680",
+    type: 0x7, attributes: 0x0,
+    sections: [{
+        type: 0x2,                       // GUID-defined
+        guid: "EE4E5898-3914-4259-9D6E-DC7BD79403CF",
+        attributes: 0x1,
+        codec: "lzma",                   // re-made by EDK2's LzmaCompress
+        sections: [
+            { type: 0x13, data: [0x6, 0x8] },
+            { type: 0x10, data: "f3.0.1" },   // the PE32 image, a part
+            { type: 0x15, ui: "PlatformInfo" },
+        ],
+    }],
+}, …]
+```
+
+Sizes, header and file checksums, a volume's header length and checksum and a CRC-32 section's CRC are derived; a value that differs from the derived one is written. Gaps between files, padding between sections and free space are the erase byte or zeros unless written. A compressed section (`codec: "tiano"`, `"efi"`, `"lzma"`, `"lzma_f86"`) shows its decompressed sections, and its stream is re-made by the EDK2 compressor that reproduces it; when none does, the stream is kept as `stream` (bytes, or a part) and used while it still decodes to the sections, the sections shown alongside.
 
 ## Sections
 
