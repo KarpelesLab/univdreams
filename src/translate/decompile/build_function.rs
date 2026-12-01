@@ -5911,6 +5911,12 @@ fn try_detect_compound(
     if head.insns_consumed != 2 {
         return None;
     }
+    // The then-arm must be the inner block alone: a block before it
+    // (one the inner block's head is also a jump target of, so it
+    // ends there) would be absorbed along with it, and its bytes lost.
+    if f_idx + 1 != t_idx {
+        return None;
+    }
     // Inner block must be purely a cmp/test+jcc — no other side
     // effects to fold in.
     if inner.insns.len() != 2 {
@@ -5971,7 +5977,6 @@ fn try_detect_compound(
     cond_bytes.extend_from_slice(&head.cond_bytes);
     cond_bytes.extend_from_slice(&inner_head.cond_bytes);
 
-    let _ = f_idx;
     Some(IfElseGroup {
         head_consumed: head.insns_consumed,
         pre_body_count: 0,

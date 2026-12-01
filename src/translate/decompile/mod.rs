@@ -55,6 +55,8 @@ mod ssa;
 mod stack_slots;
 pub mod wasm;
 mod wasm_disasm;
+#[cfg(test)]
+mod x86_round_trip_tests;
 
 pub use container::decompile_container;
 pub use data_lookup::DataLookup;

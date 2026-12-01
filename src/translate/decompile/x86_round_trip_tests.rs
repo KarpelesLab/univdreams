@@ -1,0 +1,90 @@
+//! x86 functions lifted to source and compiled back, one at a time, the
+//! way `decompile_verified` checks them: each shape here once lost or
+//! changed bytes, which kept its function as `@raw`.
+
+use std::collections::HashMap;
+
+use crate::arch::x86::{Bitness, X86Codec, decode, lift_function};
+use crate::ast::{Field, Item, Module, UdFile, Value};
+use crate::translate::decompile::build_function::build_function;
+use crate::translate::decompile::data_lookup::DataLookup;
+
+/// One data section, `.rodata`, at `addr`.
+struct Data {
+    addr: u64,
+    bytes: Vec<u8>,
+}
+
+impl DataLookup for Data {
+    fn section_at(&self, vaddr: u64) -> Option<(&str, &[u8], usize)> {
+        let off = usize::try_from(vaddr.checked_sub(self.addr)?).ok()?;
+        (off < self.bytes.len()).then_some((".rodata", self.bytes.as_slice(), off))
+    }
+}
+
+const NO_DATA: Data = Data {
+    addr: 0,
+    bytes: Vec::new(),
+};
+
+/// Lift `bytes` at `addr`, emit the source, parse and lower it back.
+fn rebuild(bitness: Bitness, bytes: &[u8], addr: u64) -> (String, Vec<u8>) {
+    rebuild_with(bitness, bytes, addr, &NO_DATA)
+}
+
+fn rebuild_with(bitness: Bitness, bytes: &[u8], addr: u64, data: &Data) -> (String, Vec<u8>) {
+    let insns = decode(bitness, bytes, addr).expect("decode");
+    let lifted = lift_function("f".into(), &insns).expect("lift");
+    let f = build_function(&lifted, None, &HashMap::new(), data);
+    let (arch, bits) = match bitness {
+        Bitness::Bits64 => ("x86_64", 64),
+        _ => ("i386", 32),
+    };
+    let field = |name: &str, value| Field {
+        name: name.into(),
+        value,
+    };
+    let text = crate::ast::emit(&UdFile {
+        module: Module {
+            fields: vec![
+                field("arch", Value::String(arch.into())),
+                field("bits", Value::Int(bits)),
+            ],
+        },
+        items: vec![Item::Function(f)],
+    });
+    let parsed = crate::translate::compile::parse(&text).expect("parse");
+    let Some(Item::Function(g)) = parsed.items.into_iter().next() else {
+        panic!("no function in {text}");
+    };
+    let codec = match bitness {
+        Bitness::Bits64 => X86Codec::BITS64,
+        _ => X86Codec::BITS32,
+    };
+    let lowered = crate::translate::compile::lower_function_bytes_at(&g, Some(addr), &codec)
+        .unwrap_or_else(|e| panic!("lower: {e}\n{text}"));
+    (text, lowered)
+}
+
+fn assert_round_trips(bitness: Bitness, bytes: &[u8], addr: u64) {
+    let (text, lowered) = rebuild(bitness, bytes, addr);
+    assert_eq!(lowered, bytes, "{text}");
+}
+
+#[test]
+fn compound_condition_keeps_a_block_before_the_inner_test() {
+    // The then-arm of `jl` is two blocks: `mov eax, ebx`, then
+    // `test eax, eax; jns` (a jump target of its own). Folding the
+    // two jccs into one `||` condition dropped the `mov`.
+    let bytes = [
+        0x48, 0x81, 0xfb, 0x00, 0x00, 0x00, 0x80, // cmp rbx, -0x80000000
+        0x7c, 0x06, // jl 0x100f
+        0x89, 0xd8, // mov eax, ebx
+        0x85, 0xc0, // 0x100b: test eax, eax
+        0x79, 0x04, // jns 0x1013
+        0x31, 0xc0, // 0x100f: xor eax, eax
+        0xeb, 0xf8, // jmp 0x100b
+        0xc3, // 0x1013: ret
+    ];
+    assert_round_trips(Bitness::Bits64, &bytes, 0x1000);
+}
