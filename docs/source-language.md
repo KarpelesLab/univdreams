@@ -57,6 +57,41 @@ Every `.ud` file begins with a `@module { … }` block that pins target context 
 
 The friendly fields at the top (`arch`, `abi`, etc.) reflect interpretation of the ELF header. Inside `build` are every byte of metadata the lower path needs to reconstruct the binary — the program-header table, the section-header table (with each entry's resolved `name` for matching to `@section` blocks), the file size, and every interstitial byte the file has between structured regions.
 
+### Firmware containers
+
+Files that wrap other images (`format: "ihex"`, `"srec"`, `"titxt"`, `"gzip"`, `"dtb"`, `"uimage"`, `"mbn"`) describe the wrapping in `build` and nest each payload: `build.parts.<name>` holds the payload's own `@module` fields, and `@section("<name>", addr) { … }` its items. Together they are a complete `.ud` file of their own — an ELF, a PE, a raw image, another container — lowered as such and placed back by the container:
+
+```ud
+@module {
+    arch: "arm",
+    format: "uimage",
+    build: {
+        time: 0x0, load: 0x80008000, entry: 0x80008000,
+        os: 0x5, cpu: 0x2, type: 0x2, comp: 0x1,
+        name: "Linux",
+        parts: {
+            payload: {
+                arch: "arm",
+                format: "gzip",
+                build: {
+                    flags: 0x0, mtime: 0x0, xfl: 0x2, os: 0x3,
+                    deflate: "gzip", level: 0x9,
+                    parts: { payload: { arch: "arm", format: "raw", load_addr: 0x80008000, … } },
+                },
+            },
+        },
+    },
+}
+@section("payload", 0x80008000) {
+    @section("payload", 0x80008000) {
+        @addr(0x80008000)
+        fn code_80008000() { @asm("mov r0,#0x0", [0x00, 0x00, 0xa0, 0xe3]) … }
+    }
+}
+```
+
+Derived values (record checksums, CRCs, lengths, a device tree's block offsets) are written only when the file's differ from what the payload gives, so an edited payload gets fresh ones (an MBN's header words are kept as written). A gzip stream is re-made by the compressor (`zlib` or GNU `gzip`, at `level`) that reproduces it; when none does, it is kept as a `deflate` part of bytes.
+
 ## Sections
 
 Every section with on-disk content is emitted as a `@section` block. The first argument is the section's name (matched against `shdrs[].name`); the second is its start address (the runtime virtual address for loadable sections, `0x0` for sections without one):
