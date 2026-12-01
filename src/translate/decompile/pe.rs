@@ -388,6 +388,7 @@ fn pe_sleigh_language(machine: u16) -> Option<(&'static str, Vec<(&'static str, 
         0x01f0 | 0x01f1 => ("PowerPC:LE:32:default", Vec::new()),
         0x0184 | 0x0284 => ("21264:LE:64:nt", Vec::new()),
         0x0200 => (crate::translate::decompile::sleigh::IA64, Vec::new()),
+        0x9041 => (crate::translate::decompile::sleigh::M32R_LE, Vec::new()),
         _ => return None,
     })
 }

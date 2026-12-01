@@ -5,6 +5,7 @@
 //! pinned, so the source compiles back byte for byte whatever the text
 //! says; bytes that don't decode become `@asm(".byte 0xNN", [0xNN])`.
 //! A Hexagon packet is one `@asm("{ a ; b }", [bytes])`.
+//! A little-endian M32R word is one `@asm("a -> b", [bytes])`.
 //! Code is split into `code_<addr>` blocks of at most 512
 //! instructions, since nothing yet says where functions start.
 
@@ -16,6 +17,13 @@ const BLOCK: usize = 512;
 /// The language id of IA-64 (Itanium), which a hand-written bundle
 /// decoder ([`crate::arch::ia64`]) reads, not SLEIGH.
 pub const IA64: &str = "IA-64:LE:64:bundles";
+
+/// Little-endian M32R (PE `Machine` 0x9041, binutils' `m32rle`): each
+/// 32-bit word is stored little-endian and holds one 32-bit instruction
+/// or two 16-bit ones, the first in its high half. Read a word at a time
+/// by the big-endian spec, one `@asm` per word: a pair as binutils shows
+/// it, `a -> b` (sequential) or `a || b` (parallel).
+pub const M32R_LE: &str = "M32R:LE:32:default";
 
 /// The SLEIGH language for the Infineon/Siemens C166 family (C166,
 /// C167, ST10, XC16x): its id, for callers that detect such code.
@@ -60,6 +68,7 @@ pub fn elf_language(machine: u16, is_64: bool, big_endian: bool) -> Option<&'sta
         (195, false) if !big_endian => "ARC:LE:32:ARCv2",
         // EM_M32R, and EM_CYGNUS_M32R from before it was assigned.
         (88 | 0x9041, _) if big_endian => "M32R:BE:32:default",
+        (88 | 0x9041, _) => M32R_LE,
         (220, _) => "z80:LE:16:default",
         (243, false) => "RISCV:LE:32:default",
         (243, true) => "RISCV:LE:64:default",
@@ -145,6 +154,7 @@ pub fn named_language(arch: &str) -> Option<&str> {
         "s390x" | "zarch" | "systemz" => "s390:BE:64:default",
         "c166" | "c167" | "st10" | "xc16x" | "xe16x" => C166,
         "m32r" | "m32rx" | "m32r2" => "M32R:BE:32:default",
+        "m32rle" | "m32r_le" | "m32rxle" | "m32r2le" => M32R_LE,
         "arc" | "arc_compact" | "arcompact" | "arc600" | "arc700" => "ARC:LE:32:ARCompact",
         "arc_compact2" | "arcv2" | "arcem" | "archs" => "ARC:LE:32:ARCv2",
         _ => return None,
@@ -199,6 +209,12 @@ pub fn code_items_with(
 ) -> Option<Vec<Item>> {
     if language == IA64 {
         return Some(bundles(addr, bytes));
+    }
+    #[cfg(feature = "sleigh")]
+    if language == M32R_LE {
+        return std::panic::catch_unwind(|| m32r_le_words(addr, bytes))
+            .ok()
+            .flatten();
     }
     #[cfg(feature = "sleigh")]
     {
@@ -361,6 +377,57 @@ fn bundles(addr: u64, bytes: &[u8]) -> Vec<Item> {
     items
 }
 
+/// Little-endian M32R code ([`M32R_LE`]): one `@asm` per 32-bit word.
+/// Bytes before the first word boundary, a last partial word and words
+/// that don't decode stay `.byte`.
+#[cfg(feature = "sleigh")]
+fn m32r_le_words(addr: u64, bytes: &[u8]) -> Option<Vec<Item>> {
+    let lang = crate::arch::sleigh::language("M32R:BE:32:default").ok()?;
+    let mut d = lang.disassembler();
+    let mut decode_word = |word: [u8; 4], at: u64| -> Option<String> {
+        match d.decode(&word, at)? {
+            (4, text) => Some(text),
+            (2, first) => {
+                let (n, second) = d.decode(&word[2..], at + 2)?;
+                let sep = if word[2] & 0x80 != 0 { "||" } else { "->" };
+                (n == 2).then(|| format!("{first} {sep} {second}"))
+            }
+            _ => None,
+        }
+    };
+    let mut items = Vec::new();
+    let mut body = Vec::new();
+    let mut start = addr;
+    let mut off = 0usize;
+    while off < bytes.len() {
+        let at = addr.wrapping_add(off as u64);
+        if body.len() >= BLOCK {
+            items.push(block(start, std::mem::take(&mut body)));
+            start = at;
+        }
+        let to_boundary = usize::try_from(at.wrapping_neg() % 4).unwrap_or(0);
+        let take = if to_boundary > 0 { to_boundary } else { 4 };
+        let chunk = &bytes[off..bytes.len().min(off + take)];
+        let text = <[u8; 4]>::try_from(chunk)
+            .ok()
+            .filter(|_| to_boundary == 0)
+            .and_then(|mut word| {
+                word.reverse();
+                decode_word(word, at)
+            });
+        let text = text.unwrap_or_else(|| {
+            let text: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
+            format!(".byte {}", text.join(", "))
+        });
+        body.push(Stmt::asm(text, chunk.to_vec()));
+        off += chunk.len();
+    }
+    if !body.is_empty() {
+        items.push(block(start, body));
+    }
+    Some(items)
+}
+
 fn block(addr: u64, body: Vec<Stmt>) -> Item {
     Item::Function(FnDecl {
         addr: Some(addr),
@@ -394,7 +461,7 @@ mod tests {
         assert_eq!(elf_language(166, false, false), Some(C166));
         assert_eq!(named_language("st10"), Some(C166));
         assert_eq!(elf_language(88, false, true), Some("M32R:BE:32:default"));
-        assert_eq!(elf_language(88, false, false), None);
+        assert_eq!(elf_language(88, false, false), Some(M32R_LE));
         assert_eq!(elf_language(93, false, false), Some("ARC:LE:32:ARCompact"));
         assert_eq!(elf_language(195, false, false), Some("ARC:LE:32:ARCv2"));
         assert_eq!(named_language("arc_compact2"), Some("ARC:LE:32:ARCv2"));
@@ -424,6 +491,31 @@ mod tests {
             crate::translate::compile::lower_function_bytes(f, &crate::arch::opaque::OpaqueCodec)
                 .unwrap();
         assert_eq!(lowered, bytes);
+    }
+
+    #[cfg(feature = "sleigh")]
+    #[test]
+    fn m32r_little_endian_words() {
+        // binutils `objdump -m m32r -EL` on these bytes; a byte before the
+        // first word and a last half word stay bytes.
+        let bytes = [
+            0xff, 0x00, 0x00, 0x00, 0x34, 0x12, 0x00, 0xe0, 0xa4, 0x83, 0x82, 0x11, 0x00, 0x70,
+            0xce, 0x1f, 0xfe, 0x7f, 0x00, 0x70, 0x08, 0x00, 0xcf, 0xa5, 0x00, 0x70,
+        ];
+        assert_eq!(
+            asm_texts(M32R_LE, 0xfff, &bytes[3..]),
+            [
+                ".byte 0x00",
+                "ld24 r0,#0x1234",
+                "mv r1,r2 || add r3,r4",
+                "jmp lr -> nop",
+                "nop -> bra 0x1004",
+                "ld r5,@(0x8,sp)",
+                ".byte 0x00, 0x70",
+            ]
+        );
+        assert_eq!(elf_language(0x9041, false, false), Some(M32R_LE));
+        assert_eq!(named_language("m32rle"), Some(M32R_LE));
     }
 
     /// The `@asm` texts of `bytes` disassembled with `language` at
