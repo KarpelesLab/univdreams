@@ -48,6 +48,7 @@ mod patterns;
 pub mod pe;
 pub mod raw;
 pub mod raw6502;
+pub mod relocatable;
 pub mod sleigh;
 mod ssa;
 mod stack_slots;
@@ -227,6 +228,7 @@ fn arch_of(elf: &Elf64File) -> Arch {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn decompile_arch(elf: &Elf64File, arch: Arch, options: &Options) -> Result<UdFile> {
     // No hand-written decoder: disassemble with SLEIGH when a spec
     // covers the machine (unless all code is to stay bytes).
@@ -242,6 +244,18 @@ fn decompile_arch(elf: &Elf64File, arch: Arch, options: &Options) -> Result<UdFi
     // No section headers: executable segments are code all the same.
     let (code_padding, segment_items) = segment_code(elf, sleigh_language);
     let module = build_module::build_module(elf, &code_padding);
+    // A relocatable object is decompiled with its sections at
+    // addresses of their own; its headers keep theirs.
+    let object = relocatable::laid_out(elf);
+    let relocs = object
+        .as_ref()
+        .map(relocatable::Relocs::read)
+        .unwrap_or_default();
+    let elf = object.as_ref().unwrap_or(elf);
+    let lookup = data_lookup::ObjectData {
+        elf,
+        relocs: &relocs,
+    };
     // ARM: mapping symbols say where Thumb code and literal pools are.
     let arm_mapping = if sleigh_language.is_some() && elf.ehdr.e_machine == EM_ARM {
         crate::analysis::arm_mapping(elf)
@@ -255,8 +269,12 @@ fn decompile_arch(elf: &Elf64File, arch: Arch, options: &Options) -> Result<UdFi
         (
             discover_functions(elf)?,
             // Debug info only names things: a malformed one isn't
-            // worth failing over.
-            crate::debug::read_debug_info(elf).unwrap_or_default(),
+            // worth failing over. An object's isn't relocated yet.
+            if object.is_some() {
+                HashMap::new()
+            } else {
+                crate::debug::read_debug_info(elf).unwrap_or_default()
+            },
         )
     };
 
@@ -278,6 +296,13 @@ fn decompile_arch(elf: &Elf64File, arch: Arch, options: &Options) -> Result<UdFi
     };
 
     let mut items = Vec::new();
+    if object.is_some() {
+        items.push(Item::Comment(
+            "relocatable object: each allocated section is shown at an address of its own, \
+             as if linked; relocations aren't applied, so call targets are their placeholders"
+                .into(),
+        ));
+    }
 
     // Top-level notes for functions we know about but can't body.
     for f in map.iter() {
@@ -317,6 +342,7 @@ fn decompile_arch(elf: &Elf64File, arch: Arch, options: &Options) -> Result<UdFi
                 &call_site_names,
                 arch,
                 &options.raw_functions,
+                &lookup,
             )?,
         };
         drop_redundant_function_addrs(sh.sh_addr, &mut section_items);
@@ -1185,11 +1211,15 @@ pub fn decompile_verified(elf: &Elf64File, bytes: &[u8]) -> Result<Verified> {
             opaque: Some(reason),
         });
     }
-    let map = discover_functions(elf)?;
+    // Functions are found, and differences placed, in an object's
+    // laid-out view, where `decompile_with` puts them.
+    let object = relocatable::laid_out(elf);
+    let view = object.as_ref().unwrap_or(elf);
+    let map = discover_functions(view)?;
     let mut options = Options::default();
     let reason = loop {
         let ast = decompile_with(elf, &options)?;
-        let culprits = match rebuild(elf, &map, &ast) {
+        let culprits = match rebuild(view, &map, &ast) {
             Rebuilt::Bytes(rebuilt) if rebuilt == bytes => {
                 let mut raw_functions: Vec<(u64, String)> = options
                     .raw_functions
@@ -1203,7 +1233,7 @@ pub fn decompile_verified(elf: &Elf64File, bytes: &[u8]) -> Result<Verified> {
                     opaque: None,
                 });
             }
-            Rebuilt::Bytes(rebuilt) => differing_functions(elf, &map, bytes, &rebuilt)
+            Rebuilt::Bytes(rebuilt) => differing_functions(view, &map, bytes, &rebuilt)
                 .ok_or_else(|| "differs outside of any function".to_string()),
             Rebuilt::Failed { culprits, .. } if !culprits.is_empty() => Ok(culprits),
             Rebuilt::Failed { reason, .. } => Err(reason),
@@ -1501,6 +1531,7 @@ fn build_section_items(
     call_site_names: &HashMap<u64, String>,
     arch: Arch,
     raw_functions: &HashSet<u64>,
+    lookup: &dyn DataLookup,
 ) -> Result<Vec<Item>> {
     // Structured-form sections short-circuit before the
     // function-coverage walk: ELF string tables and note sections
@@ -1601,8 +1632,16 @@ fn build_section_items(
                 bytes: slice.to_vec(),
             });
         } else {
-            let built =
-                decode_function(elf, f, slice, arch, debug_by_addr, name_at, call_site_names);
+            let built = decode_function(
+                elf,
+                f,
+                slice,
+                arch,
+                debug_by_addr,
+                name_at,
+                call_site_names,
+                lookup,
+            );
             out.extend(function_or_bytes(f, slice, built));
         }
         cursor = f.addr.0.saturating_add(f.size);
@@ -1649,6 +1688,7 @@ fn function_or_bytes(
 }
 
 /// Decode, lift and build one function.
+#[allow(clippy::too_many_arguments)]
 fn decode_function(
     elf: &Elf64File,
     f: &crate::analysis::Function,
@@ -1657,6 +1697,7 @@ fn decode_function(
     debug_by_addr: &HashMap<u64, DebugFunction>,
     name_at: &HashMap<u64, String>,
     call_site_names: &HashMap<u64, String>,
+    lookup: &dyn DataLookup,
 ) -> Result<crate::ast::FnDecl> {
     match arch {
         Arch::Opaque => Err(Error::UnsupportedMachine(elf.ehdr.e_machine)),
@@ -1665,7 +1706,7 @@ fn decode_function(
             .and_then(|insns| Ok(lift_function(f.name.clone(), &insns)?))
             .map(|lifted| {
                 let debug = debug_by_addr.get(&f.addr.0);
-                build_function::build_function(&lifted, debug, name_at, elf)
+                build_function::build_function(&lifted, debug, name_at, lookup)
             }),
         Arch::Aarch64 => crate::arch::aarch64::decode(slice, f.addr.0)
             .map_err(Error::Aarch64Decode)

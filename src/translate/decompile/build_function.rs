@@ -5233,15 +5233,18 @@ fn emit_block_stmts(
                     bytes.extend_from_slice(&insn.original_bytes);
                 }
             }
-            let name = ctx
-                .name_at
-                .get(&site.call_target)
-                .cloned()
-                .unwrap_or_else(|| format!("sub_{:x}", site.call_target));
+            let call = &block.insns[site.call_idx];
+            let name = reloc_name(call, ctx.data, ctx.name_at).unwrap_or_else(|| {
+                ctx.name_at
+                    .get(&site.call_target)
+                    .cloned()
+                    .unwrap_or_else(|| format!("sub_{:x}", site.call_target))
+            });
+            let setup = &block.insns[setup_start.min(site.call_idx)..=site.call_idx];
             let args = site
                 .args
                 .iter()
-                .map(|a| render_arg_value(a, ctx))
+                .map(|a| render_arg_value(&relocated_arg(a, setup, ctx.data), ctx))
                 .collect::<Vec<_>>();
             out.push(Stmt::Call {
                 name,
@@ -5317,9 +5320,13 @@ fn emit_block_stmts(
             format_intel(&insn.iced),
             insn.original_bytes.clone(),
         ));
-        if let Some(annotation) =
-            call_annotation(insn, ctx.fn_addr_start, ctx.fn_addr_end, ctx.name_at)
-        {
+        if let Some(annotation) = call_annotation(
+            insn,
+            ctx.fn_addr_start,
+            ctx.fn_addr_end,
+            ctx.name_at,
+            ctx.data,
+        ) {
             out.push(Stmt::Comment(annotation));
         }
         if let Some(annotation) = lea_target_annotation(insn, ctx.data, ctx.name_at) {
@@ -6104,19 +6111,60 @@ fn call_annotation(
     fn_start: u64,
     fn_end: u64,
     name_at: &HashMap<u64, String>,
+    data: &dyn DataLookup,
 ) -> Option<String> {
+    // In an object, the relocation says where a call goes; the
+    // displacement is only its placeholder.
+    let relocated = || reloc_name(insn, data, name_at);
     if let Some(target) = direct_call_target(&insn.iced)
-        && let Some(name) = name_at.get(&target)
+        && let Some(name) = relocated().or_else(|| name_at.get(&target).cloned())
     {
         return Some(format!("-> {name}"));
     }
     if let Some(target) = direct_unconditional_branch_target(&insn.iced) {
+        if let Some(name) = relocated() {
+            return Some(format!("tail-call -> {name}"));
+        }
         let outside_function = target < fn_start || target >= fn_end;
         if outside_function && let Some(name) = name_at.get(&target) {
             return Some(format!("tail-call -> {name}"));
         }
     }
     None
+}
+
+/// `arg`, an address a `lea` of `setup` loads, as the relocation
+/// patching that `lea` says: in an object, its displacement is only a
+/// placeholder.
+fn relocated_arg(arg: &ArgValue, setup: &[DecodedInsn], data: &dyn DataLookup) -> ArgValue {
+    let ArgValue::Lea { addr } = arg else {
+        return arg.clone();
+    };
+    let reloc = setup
+        .iter()
+        .filter(|i| direct_lea_rip_target(&i.iced) == Some(*addr))
+        .find_map(|i| data.reloc_ref(i.iced.ip(), i.original_bytes.len() as u64));
+    match reloc {
+        Some(r) => match (r.addr, r.name) {
+            (Some(addr), _) => ArgValue::Lea { addr },
+            (None, Some(name)) => ArgValue::Raw(format!("&{name}")),
+            (None, None) => arg.clone(),
+        },
+        None => arg.clone(),
+    }
+}
+
+/// The name of what the relocation patching `insn` refers to: its
+/// symbol, or the function at the address a section-relative one
+/// refers to.
+fn reloc_name(
+    insn: &DecodedInsn,
+    data: &dyn DataLookup,
+    name_at: &HashMap<u64, String>,
+) -> Option<String> {
+    let r = data.reloc_ref(insn.iced.ip(), insn.original_bytes.len() as u64)?;
+    r.name
+        .or_else(|| r.addr.and_then(|a| name_at.get(&a).cloned()))
 }
 
 /// Render an [`ArgValue`] into a human-readable string for the
@@ -6216,7 +6264,14 @@ fn lea_target_annotation(
     data: &dyn DataLookup,
     name_at: &HashMap<u64, String>,
 ) -> Option<String> {
-    let addr = direct_lea_rip_target(&insn.iced)?;
+    let mut addr = direct_lea_rip_target(&insn.iced)?;
+    // In an object, the relocation says what the `lea` loads.
+    if let Some(r) = data.reloc_ref(insn.iced.ip(), insn.original_bytes.len() as u64) {
+        if let Some(name) = r.name {
+            return Some(format!("= &{name}"));
+        }
+        addr = r.addr?;
+    }
     if let Some(name) = name_at.get(&addr) {
         return Some(format!("= &{name}"));
     }

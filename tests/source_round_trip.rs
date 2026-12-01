@@ -19,7 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
-use univdreams::format::elf::{EM_X86_64, Elf64File, is_elf64_le};
+use univdreams::format::elf::{EM_X86_64, Elf64File, SHF_EXECINSTR, is_elf64_le};
 use univdreams::translate::compile::{lower_functions, parse};
 
 fn workspace_root() -> PathBuf {
@@ -54,7 +54,10 @@ fn slice_function_bytes(elf: &Elf64File, addr: u64, size: u64) -> Option<&[u8]> 
     }
     for (_, sh, data) in elf.sections() {
         let sh_end = sh.sh_addr.saturating_add(sh.sh_size);
-        if sh.sh_addr <= addr && addr.saturating_add(size) <= sh_end {
+        if sh.sh_flags & SHF_EXECINSTR != 0
+            && sh.sh_addr <= addr
+            && addr.saturating_add(size) <= sh_end
+        {
             let offset = (addr - sh.sh_addr) as usize;
             let slice_end = offset + size as usize;
             if slice_end <= data.len() {
@@ -116,6 +119,10 @@ fn source_round_trip_byte_identity_per_function() {
             }
         };
 
+        // An object's functions are at the addresses its laid-out view
+        // gives them.
+        let view = univdreams::translate::decompile::relocatable::laid_out(&elf);
+        let view = view.as_ref().unwrap_or(&elf);
         for lf in &lowered {
             let Some(addr) = lf.addr else {
                 failures.push(format!(
@@ -125,7 +132,7 @@ fn source_round_trip_byte_identity_per_function() {
                 ));
                 continue;
             };
-            let Some(original) = slice_function_bytes(&elf, addr, lf.bytes.len() as u64) else {
+            let Some(original) = slice_function_bytes(view, addr, lf.bytes.len() as u64) else {
                 failures.push(format!(
                     "{}: function `{}` at 0x{addr:x} not found in any executable section",
                     fixture.display(),

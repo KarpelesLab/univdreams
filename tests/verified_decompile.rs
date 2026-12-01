@@ -64,6 +64,38 @@ fn object_with_same_named_sections() {
     assert!(v.opaque.is_none(), "{:?}", v.opaque);
 }
 
+/// `gcc -O1 -fno-inline -ffunction-sections -c` (and `-m32`) of
+///
+/// ```c
+/// static int twice(int x) { return x * 2; }
+/// int add(int a, int b) { return twice(a) + b; }
+/// int greet(const char *who) { printf("hi %s\n", who); return add(1, 2); }
+/// void fail(int code) { if (code) exit(code); abort(); }
+/// int last(int x) { return add(x, x); }
+/// ```
+///
+/// One `.text.<name>` section per function, all at address 0.
+#[test]
+fn object_with_a_section_per_function() {
+    for name in [
+        "function-sections-gcc-O1.o",
+        "function-sections-gcc-O1-m32.o",
+    ] {
+        let v = verified(&fixture(name));
+        assert!(v.opaque.is_none(), "{name}: {:?}", v.opaque);
+        assert!(v.raw_functions.is_empty(), "{name}: {:?}", v.raw_functions);
+        let text = univdreams::ast::emit(&v.ast);
+        for f in ["twice", "add", "greet", "fail", "last"] {
+            assert!(text.contains(&format!("fn {f}(")), "{name}: no `{f}`\n{text}");
+        }
+        // Calls are named by their relocation, not by the placeholder
+        // displacement: `abort`'s placeholder points at `last`.
+        assert!(text.contains("printf("), "{name}\n{text}");
+        assert!(text.contains("abort()"), "{name}\n{text}");
+        assert!(text.contains("twice()"), "{name}\n{text}");
+    }
+}
+
 #[cfg(feature = "sleigh")]
 #[test]
 fn arm_mapping_symbols_pick_thumb_arm_and_data() {

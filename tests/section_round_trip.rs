@@ -45,13 +45,19 @@ fn collect_fixtures(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn slice_section_bytes_by_name<'a>(elf: &'a Elf64File, name: &str) -> Option<&'a [u8]> {
-    for (idx, _, data) in elf.sections() {
-        if elf.section_name(idx) == Some(name) {
-            return Some(data);
-        }
-    }
-    None
+/// The bytes of the `nth` section named `name`: relocatable objects
+/// can have several (`.group`, COMDAT `.text`), and the `@section`
+/// blocks pair with them in order.
+fn slice_section_bytes_by_name<'a>(elf: &'a Elf64File, name: &str, nth: usize) -> Option<&'a [u8]> {
+    elf.sections()
+        .filter(|&(idx, sh, _)| {
+            sh.sh_type != 0
+                && sh.sh_type != 8
+                && sh.sh_size > 0
+                && elf.section_name(idx) == Some(name)
+        })
+        .nth(nth)
+        .map(|(_, _, data)| data)
 }
 
 #[test]
@@ -76,9 +82,7 @@ fn source_round_trip_byte_identity_per_section() {
         let Ok(elf) = Elf64File::parse(&bytes) else {
             continue;
         };
-        // Relocatable objects (`e_type` 1) repeat section names and
-        // addresses; `tests/verified_decompile.rs` covers them.
-        if elf.ehdr.e_machine != EM_X86_64 || elf.ehdr.e_type == 1 {
+        if elf.ehdr.e_machine != EM_X86_64 {
             continue;
         }
 
@@ -104,8 +108,11 @@ fn source_round_trip_byte_identity_per_section() {
             }
         };
 
+        let mut seen = std::collections::HashMap::new();
         for sec in &lowered {
-            let Some(original) = slice_section_bytes_by_name(&elf, &sec.name) else {
+            let nth = seen.entry(sec.name.clone()).or_insert(0usize);
+            *nth += 1;
+            let Some(original) = slice_section_bytes_by_name(&elf, &sec.name, *nth - 1) else {
                 failures.push(format!(
                     "{}: section `{}` at 0x{:x} not found in original ELF",
                     fixture.display(),

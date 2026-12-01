@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use univdreams::analysis::{Function as DiscoveredFunction, discover_functions};
 use univdreams::arch::x86::{Bitness, decode, lift_function};
-use univdreams::format::elf::{EM_X86_64, Elf64File, Shdr64, is_elf64_le};
+use univdreams::format::elf::{EM_X86_64, Elf64File, SHF_EXECINSTR, Shdr64, is_elf64_le};
 
 fn workspace_root() -> PathBuf {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -54,7 +54,8 @@ fn slice_function_bytes(elf: &Elf64File, addr: u64, size: u64) -> Option<&[u8]> 
     }
     let end = addr.checked_add(size)?;
     for (_, sh, data) in elf.sections() {
-        if sh_contains(sh, addr)
+        if sh.sh_flags & SHF_EXECINSTR != 0
+            && sh_contains(sh, addr)
             && addr.saturating_add(size) <= sh.sh_addr.saturating_add(sh.sh_size)
         {
             let offset = (addr - sh.sh_addr) as usize;
@@ -96,11 +97,13 @@ fn lift_every_x86_64_fixture_function() {
         let Ok(elf) = Elf64File::parse(&bytes) else {
             continue;
         };
-        // Relocatable objects (`e_type` 1): every section starts at 0,
-        // so addresses don't name functions on their own yet.
-        if elf.ehdr.e_machine != EM_X86_64 || elf.ehdr.e_type == 1 {
+        if elf.ehdr.e_machine != EM_X86_64 {
             continue;
         }
+        // Relocatable objects (`e_type` 1): every section starts at 0;
+        // lay them out so addresses name functions, as the decompiler
+        // does.
+        let elf = univdreams::translate::decompile::relocatable::laid_out(&elf).unwrap_or(elf);
 
         let map = discover_functions(&elf).expect("discover");
 

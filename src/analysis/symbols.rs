@@ -149,7 +149,7 @@ fn collect_one_table(
             .to_string();
 
         out.push(Function {
-            addr: VAddr(st_value),
+            addr: VAddr(st_value.wrapping_add(section_base(elf, st_shndx))),
             size: st_size,
             name,
             sources: vec![source],
@@ -237,6 +237,7 @@ pub fn arm_mapping(elf: &Elf64File) -> Vec<(usize, u64, ArmMapping)> {
                 continue;
             }
             let section = usize::from(st_shndx);
+            let st_value = st_value.wrapping_add(section_base(elf, st_shndx));
             let name = read_strtab_cstring(strtab, st_name as usize).unwrap_or(&[]);
             // `$a`, `$t`, `$d`, optionally followed by `.<anything>`.
             let kind = match name {
@@ -266,6 +267,17 @@ pub fn arm_mapping(elf: &Elf64File) -> Vec<(usize, u64, ArmMapping)> {
     mapping.sort_unstable_by_key(|&(section, addr, _)| (section, addr));
     mapping.dedup_by_key(|&mut (section, addr, _)| (section, addr));
     mapping
+}
+
+/// Where a symbol of section `shndx` counts from: in a relocatable
+/// object (`e_type` 1) `st_value` is an offset into its section, so
+/// the section's `sh_addr`; elsewhere it is an address already.
+fn section_base(elf: &Elf64File, shndx: u16) -> u64 {
+    const ET_REL: u16 = 1;
+    if elf.ehdr.e_type != ET_REL || shndx >= 0xff00 {
+        return 0;
+    }
+    elf.shdrs.get(usize::from(shndx)).map_or(0, |sh| sh.sh_addr)
 }
 
 fn read_strtab_cstring(strtab: &[u8], offset: usize) -> Result<&[u8], ()> {

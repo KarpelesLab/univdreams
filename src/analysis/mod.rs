@@ -81,8 +81,13 @@ pub fn discover_functions(elf: &Elf64File) -> Result<FunctionMap> {
     // Unwind tables and PLT relocations are best-effort sources: a
     // malformed one (or a layout not handled yet, such as ELF32 RELA)
     // contributes nothing rather than failing discovery.
-    for f in discover_from_eh_frame(elf).unwrap_or_default() {
-        map.insert(f);
+    // A relocatable object's unwind tables point nowhere until
+    // relocated, and it has no PLT.
+    let is_object = elf.ehdr.e_type == 1;
+    if !is_object {
+        for f in discover_from_eh_frame(elf).unwrap_or_default() {
+            map.insert(f);
+        }
     }
     // BPF / SBF: harvest function entries from local `call`
     // targets. Stripped Solana programs only expose
@@ -107,8 +112,10 @@ pub fn discover_functions(elf: &Elf64File) -> Result<FunctionMap> {
     for f in discover_from_signatures(elf) {
         map.insert(f);
     }
-    for f in discover_plt_thunks(elf).unwrap_or_default() {
-        map.insert(f);
+    if !is_object {
+        for f in discover_plt_thunks(elf).unwrap_or_default() {
+            map.insert(f);
+        }
     }
     for f in discover_from_symbol_tables(elf)? {
         map.insert(f);

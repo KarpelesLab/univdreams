@@ -27,6 +27,36 @@ pub trait DataLookup {
     fn image_base(&self) -> u64 {
         0
     }
+
+    /// What the relocation patching the instruction at `addr`, `len`
+    /// bytes long, refers to: only relocatable objects have any.
+    fn reloc_ref(&self, addr: u64, len: u64) -> Option<super::relocatable::RelocRef> {
+        let _ = (addr, len);
+        None
+    }
+}
+
+/// A laid-out relocatable object ([`super::relocatable::laid_out`])
+/// with its relocations.
+pub struct ObjectData<'a> {
+    pub elf: &'a crate::format::elf::Elf64File,
+    pub relocs: &'a super::relocatable::Relocs,
+}
+
+impl DataLookup for ObjectData<'_> {
+    fn section_at(&self, vaddr: u64) -> Option<(&str, &[u8], usize)> {
+        // Only allocated sections are laid out; the rest stay at 0.
+        const SHF_ALLOC: u64 = 0x2;
+        self.elf.sections().find_map(|(idx, sh, data)| {
+            let offset = vaddr.checked_sub(sh.sh_addr)?;
+            (sh.sh_flags & SHF_ALLOC != 0 && offset < sh.sh_size)
+                .then(|| Some((self.elf.section_name(idx)?, data, offset as usize)))?
+        })
+    }
+
+    fn reloc_ref(&self, addr: u64, len: u64) -> Option<super::relocatable::RelocRef> {
+        self.relocs.reference(addr, len)
+    }
 }
 
 impl DataLookup for crate::format::elf::Elf64File {
