@@ -181,6 +181,46 @@ impl std::fmt::Debug for Language {
 /// A language compiled, or why it couldn't be.
 type Compiled = Result<Arc<Language>, String>;
 
+/// Ghidra's AArch64 language. A64 instructions are little-endian
+/// whatever the data byte order, so this one reads every image's code.
+pub const AARCH64: &str = "AARCH64:LE:64:v8A";
+
+/// [`AARCH64`] compiled once for the life of the process, if it
+/// compiles.
+#[must_use]
+pub fn aarch64() -> Option<&'static Language> {
+    static LANG: OnceLock<Option<Arc<Language>>> = OnceLock::new();
+    LANG.get_or_init(|| language(AARCH64).ok()).as_deref()
+}
+
+/// The text of the A64 instruction `word` at `addr`, as Ghidra's
+/// specification writes it; `None` if it doesn't decode (unallocated
+/// encodings, or ones the specification lacks).
+#[must_use]
+pub fn aarch64_text(word: u32, addr: u64) -> Option<String> {
+    use std::cell::RefCell;
+    thread_local! {
+        static D: RefCell<Option<Disassembler<'static>>> =
+            RefCell::new(aarch64().map(Language::disassembler));
+    }
+    D.with(|d| {
+        let mut d = d.borrow_mut();
+        let d = d.as_mut()?;
+        // The engine asserts on some encodings: a word it can't handle
+        // has no text.
+        let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            d.decode(&word.to_le_bytes(), addr)
+        }));
+        let Ok(decoded) = decoded else {
+            // Start again from a clean state.
+            *d = d.lang.disassembler();
+            return None;
+        };
+        let (len, text) = decoded?;
+        (len == 4).then_some(text)
+    })
+}
+
 /// Compile (once) the language with Ghidra id `id`.
 pub fn language(id: &str) -> Result<Arc<Language>, String> {
     static CACHE: OnceLock<Mutex<HashMap<String, Compiled>>> = OnceLock::new();
@@ -753,6 +793,43 @@ mod tests {
     }
 
     #[test]
+    fn aarch64_decodes() {
+        let lang = aarch64().expect("AArch64 compiles");
+        assert_eq!(lang.alignment(), 4);
+        let mut d = lang.disassembler();
+        for (word, want) in [
+            (0xa9bf_7bfd_u32, "stp x29, x30, [sp, #-0x10]!"),
+            (0x9100_03fd, "mov x29, sp"),
+            (0xf940_0000, "ldr x0, [x0]"),
+            (0x5280_0020, "mov w0, #0x1"),
+            (0x531a_6408, "lsl w8, w0, #0x6"),
+            (0x4ea1_1c20, "mov v0.16B, v1.16B"),
+            (0xd538_521c, "mrs x28, esr_el1"),
+            (0xd503_233f, "paciasp"),
+            (0xd503_201f, "nop"),
+        ] {
+            let got = d.decode(&word.to_le_bytes(), 0x1000);
+            assert_eq!(got, Some((4, want.to_string())), "{word:08x}");
+            assert_eq!(d.flow(), Flow::default(), "{word:08x}");
+        }
+        // Flow from p-code: bl +8 is a call, b.ne a jump, ret an end.
+        d.decode(&0x9400_0002_u32.to_le_bytes(), 0x1000).unwrap();
+        assert_eq!(d.flow().call, Some(0x1008));
+        d.decode(&0x5400_0041_u32.to_le_bytes(), 0x1000).unwrap();
+        assert_eq!((d.flow().jump, d.flow().ends), (Some(0x1008), false));
+        assert_eq!(
+            d.decode(&0xd65f_03c0_u32.to_le_bytes(), 0x1000),
+            Some((4, "ret".into()))
+        );
+        assert!(d.flow().ends);
+        // The shared per-thread decoder.
+        assert_eq!(
+            aarch64_text(0x9400_0002, 0x4000).as_deref(),
+            Some("bl 0x4008")
+        );
+    }
+
+    #[test]
     fn deprecated_languages_find_their_specs() {
         language("RISCV:LE:64:RV64I").expect("compile");
     }
@@ -779,6 +856,21 @@ mod survey {
             }
             let t = std::time::Instant::now();
             match super::language(&l.id) {
+                Ok(lang) if std::env::var_os("SURVEY_PATTERNS").is_some() => {
+                    for (m, matcher) in lang.sleigh.matchers.iter().enumerate() {
+                        for (pos, c) in matcher.cases.iter().enumerate() {
+                            println!(
+                                "PAT {} {m} {pos} {} {:x}/{:x} {:x}/{:x}",
+                                l.id,
+                                c.constructor,
+                                c.token.bits,
+                                c.token.mask,
+                                c.context.bits,
+                                c.context.mask
+                            );
+                        }
+                    }
+                }
                 Ok(_) => println!("OK   {:40} {:?}", l.id, t.elapsed()),
                 Err(e) if std::env::var_os("SURVEY_FULL").is_some() => {
                     println!("FAIL {:40} {e}", l.id);

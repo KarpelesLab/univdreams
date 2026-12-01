@@ -17,6 +17,13 @@ SLEIGH engine vendored from icicle-emu in `src/sleigh/`.
 To add an architecture, copy its `data/languages/` spec files here
 under the processor's directory name.
 
+`AARCH64/` (same commit) holds the `.ldefs`, `.pspec`, `AARCH64.slaspec`,
+`AARCH64BE.slaspec` and the `.sinc` files they include; the Apple
+Silicon (AMX) variant and the compiler specs are left out. univdreams
+has its own AArch64 decoder for lifting: this specification gives the
+instruction text, and the calls and jumps of code read without
+sections. A64 instructions are little-endian in both languages.
+
 ## Specifications not from Ghidra
 
 Ghidra ships nothing for these CPUs; their specs come from elsewhere,

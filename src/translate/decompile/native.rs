@@ -45,7 +45,7 @@ impl Native {
                 bitness,
                 formatter: iced_x86::IntelFormatter::new(),
             }),
-            Self::Aarch64 => Box::new(A64),
+            Self::Aarch64 => Box::new(A64::new()),
         }
     }
 
@@ -111,8 +111,49 @@ impl InsnDecoder for X86 {
     }
 }
 
-/// AArch64: one 32-bit word at a time.
-struct A64;
+/// AArch64: one 32-bit word at a time. Text and flow come from Ghidra's
+/// specification when it compiles, calls and jumps found from its
+/// p-code; otherwise from the hand-written decoder, which names flow
+/// control only.
+struct A64 {
+    #[cfg(feature = "sleigh")]
+    sleigh: Option<crate::arch::sleigh::Disassembler<'static>>,
+}
+
+impl A64 {
+    fn new() -> Self {
+        Self {
+            #[cfg(feature = "sleigh")]
+            sleigh: crate::arch::sleigh::aarch64().map(crate::arch::sleigh::Language::disassembler),
+        }
+    }
+}
+
+/// One word through Ghidra's specification: `None` if it doesn't decode
+/// (or the engine fails on it), so it stays bytes.
+#[cfg(feature = "sleigh")]
+fn sleigh_a64(
+    d: &mut crate::arch::sleigh::Disassembler<'static>,
+    word: &[u8],
+    at: u64,
+) -> Option<Decoded> {
+    use crate::arch::aarch64::INSN_SIZE;
+    let (len, text) = d.decode(word, at)?;
+    if len != INSN_SIZE {
+        return None;
+    }
+    let flow = d.flow();
+    let branch = flow
+        .call
+        .map(|to| (to, true))
+        .or(flow.jump.map(|to| (to, false)));
+    Some(Decoded {
+        len,
+        text,
+        ends: flow.ends,
+        branch,
+    })
+}
 
 impl InsnDecoder for A64 {
     fn decode(&mut self, bytes: &[u8], at: u64) -> Option<Decoded> {
@@ -120,7 +161,19 @@ impl InsnDecoder for A64 {
         if !at.is_multiple_of(INSN_SIZE as u64) {
             return None;
         }
-        let insn = decode(bytes.get(..INSN_SIZE)?, at).ok()?.pop()?;
+        let word = bytes.get(..INSN_SIZE)?;
+        #[cfg(feature = "sleigh")]
+        if let Some(d) = &mut self.sleigh {
+            let got =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sleigh_a64(d, word, at)));
+            return got.unwrap_or_else(|_| {
+                // The engine asserted: start again from a clean state.
+                self.sleigh =
+                    crate::arch::sleigh::aarch64().map(crate::arch::sleigh::Language::disassembler);
+                None
+            });
+        }
+        let insn = decode(word, at).ok()?.pop()?;
         let (ends, branch) = match insn.kind {
             InsnKind::BranchLink { target } => (false, Some((target, true))),
             InsnKind::BranchDirect { target } => (true, Some((target, false))),
@@ -370,6 +423,34 @@ mod tests {
                 "sub_4008@4008: nop; ret",
                 "raw@4010: 128",
                 "code_4090@4090: .byte 0x1f, 0x20",
+            ]
+        );
+    }
+
+    #[cfg(feature = "sleigh")]
+    #[test]
+    fn aarch64_text_and_calls_from_sleigh() {
+        let words = |ws: &[u32]| -> Vec<u8> { ws.iter().flat_map(|w| w.to_le_bytes()).collect() };
+        // stp ; bl f ; ldp ; ret ; f: mov w0,#1 ; lsl w8,w0,#6 ; ret ;
+        // then a word nothing decodes.
+        let bytes = words(&[
+            0xa9bf_7bfd,
+            0x9400_0003,
+            0xa8c1_7bfd,
+            0xd65f_03c0,
+            0x5280_0020,
+            0x531a_6408,
+            0xd65f_03c0,
+            0xffff_ffff,
+        ]);
+        let items = round_trip(&bytes, "aarch64", 0x8000);
+        assert_eq!(
+            summary(&items),
+            [
+                "code_8000@8000: stp x29, x30, [sp, #-0x10]!; bl sub_8010; \
+                 ldp x29, x30, [sp], #0x10; ret",
+                "sub_8010@8010: mov w0, #0x1; lsl w8, w0, #0x6; ret; \
+                 .byte 0xff, 0xff, 0xff, 0xff",
             ]
         );
     }

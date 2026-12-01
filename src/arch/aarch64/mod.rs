@@ -4,15 +4,13 @@
 //! fixed-width 4 bytes, so the decoder just splits the input into
 //! 4-byte chunks. Each chunk gets a coarse classification —
 //! enough to extract direct branch targets and identify returns,
-//! which is what the IR layer needs to build basic blocks. Full
-//! mnemonic + operand printing isn't here yet; instructions render
-//! as `<arm64 0xXXXXXXXX>` placeholder text alongside their pinned
-//! bytes, so the round-trip property holds via byte identity.
+//! which is what the IR layer needs to build basic blocks. The text
+//! shown alongside the pinned bytes comes from Ghidra's AArch64
+//! SLEIGH specification ([`format_text`]); the round-trip property
+//! holds via byte identity whatever it says.
 //!
-//! Future iterations will wire in a real disassembler (`bad64` or
-//! similar) to produce readable `@asm` text and unlock the same
-//! lifting passes the x86 backend has (prologue/epilogue lift,
-//! call-site analysis, if/else groups).
+//! Lifting passes like the x86 backend's (prologue/epilogue lift,
+//! call-site analysis, if/else groups) are still to come.
 
 #![allow(clippy::cast_possible_truncation)]
 
@@ -215,11 +213,25 @@ fn pc_rel14(addr: u64, opcode: u32) -> u64 {
     addr.wrapping_add(off as u64) // sign bits roll into u64; intentional
 }
 
-/// Render an instruction as placeholder text alongside its bytes.
-/// v0: emits `<arm64 0xXXXXXXXX>` (mnemonic-based when classified)
-/// — full disassembly comes when we wire a real decoder.
+/// An instruction's text, read alongside its pinned bytes: Ghidra's
+/// AArch64 specification's ([`crate::arch::sleigh::aarch64_text`]),
+/// `.inst 0xXXXXXXXX` (as GNU objdump writes it) for a word it doesn't
+/// decode. Without the `sleigh` feature, only flow control is named
+/// and everything else is `<arm64 0xXXXXXXXX>`.
 #[must_use]
 pub fn format_text(insn: &DecodedInsn) -> String {
+    #[cfg(feature = "sleigh")]
+    if crate::arch::sleigh::aarch64().is_some() {
+        return crate::arch::sleigh::aarch64_text(insn.opcode(), insn.addr.0)
+            .unwrap_or_else(|| format!(".inst 0x{:08x}", insn.opcode()));
+    }
+    placeholder_text(insn)
+}
+
+/// The text of an instruction without a full decoder: flow control is
+/// named, everything else is `<arm64 0xXXXXXXXX>`.
+#[must_use]
+pub fn placeholder_text(insn: &DecodedInsn) -> String {
     match insn.kind {
         InsnKind::BranchDirect { target } => format!("b 0x{target:x}"),
         InsnKind::BranchLink { target } => format!("bl 0x{target:x}"),
@@ -315,6 +327,19 @@ mod tests {
         let bytes = opcode.to_le_bytes();
         let insns = decode(&bytes, 0x2000).unwrap();
         assert_eq!(insns[0].kind, InsnKind::BranchLink { target: 0x1ff8 });
+    }
+
+    #[test]
+    fn text_names_every_instruction() {
+        let text = |word: u32| format_text(&decode(&word.to_le_bytes(), 0x1000).unwrap()[0]);
+        if cfg!(feature = "sleigh") {
+            assert_eq!(text(0xa9bf_7bfd), "stp x29, x30, [sp, #-0x10]!");
+            assert_eq!(text(0x5400_0041), "b.ne 0x1008");
+            assert_eq!(text(0xffff_ffff), ".inst 0xffffffff");
+        } else {
+            assert_eq!(text(0xa9bf_7bfd), "<arm64 0xa9bf7bfd>");
+        }
+        assert_eq!(text(0xd65f_03c0), "ret");
     }
 
     #[test]

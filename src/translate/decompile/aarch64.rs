@@ -4,9 +4,8 @@
 //! simpler: the aarch64 backend doesn't yet do prologue/epilogue
 //! lifting, call-site analysis, or if/else grouping. Each decoded
 //! instruction emits one `@asm` line whose text comes from
-//! [`crate::arch::aarch64::format_text`] (a placeholder that names
-//! recognised flow-control mnemonics and falls back to
-//! `<arm64 0xXXXXXXXX>` for everything else).
+//! [`crate::arch::aarch64::format_text`] (Ghidra's AArch64 SLEIGH
+//! specification's disassembly).
 //!
 //! Direct calls and unconditional branches still get the standard
 //! `// -> name` annotations when the target is a known function —
