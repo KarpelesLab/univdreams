@@ -31,6 +31,7 @@
     clippy::needless_range_loop
 )]
 
+pub mod liblzma;
 pub mod sdk4;
 
 /// LZMA properties as the 5-byte header gives them.

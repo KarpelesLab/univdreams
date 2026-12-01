@@ -463,7 +463,7 @@ fn android_boot_image_parts() {
 /// An xz file: the stream kept (no ported encoder re-makes it), the
 /// payload shown decoded.
 #[test]
-fn xz_stream_is_kept_and_payload_shown() {
+fn xz_stream_is_remade() {
     // `xz payload, …` by Python's `lzma.compress(…, CHECK_CRC32)`.
     let xz = [
         0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x01, 0x69, 0x22, 0xde, 0x36, 0x02, 0x00, 0x21,
@@ -475,12 +475,42 @@ fn xz_stream_is_kept_and_payload_shown() {
     ];
     let ast = round_trip(&xz, "xz", None);
     let out = univdreams::ast::emit(&ast);
-    assert!(out.contains("@section(\"stream\""), "{out}");
+    // `xz -6` with a CRC32 check makes it: no stream is kept.
+    assert!(out.contains("preset: 0x6"), "{out}");
+    assert!(out.contains("check: 0x1"), "{out}");
+    assert!(!out.contains("@section(\"stream\""), "{out}");
     // `xz p` at the payload's start.
     assert!(out.contains("[0x78, 0x7a, 0x20, 0x70"), "{out}");
-    // An edited payload can't be compressed again.
+    // An edited payload is compressed afresh.
     let edited = out.replacen("[0x78, 0x7a, 0x20, 0x70", "[0x58, 0x7a, 0x20, 0x70", 1);
-    assert!(lower_any(&parse(&edited).unwrap()).is_err());
+    let rebuilt = lower_any(&parse(&edited).unwrap()).unwrap();
+    let payload = univdreams::format::xz::decode(&rebuilt).unwrap();
+    assert!(payload.starts_with(b"Xz p"), "{payload:?}");
+}
+
+/// An xz file no preset makes (here one whose header names a 1 MiB
+/// dictionary) keeps its stream; an edited payload is compressed at
+/// `xz -6`.
+#[test]
+fn xz_foreign_stream_is_kept() {
+    use univdreams::format::{gzip::crc32, xz};
+    let payload = b"kept as it is, kept as it is".to_vec();
+    let opts = univdreams::format::lzma::liblzma::Options::preset(6, false).unwrap();
+    let made = xz::encode(&payload, xz::CHECK_CRC64, &opts).unwrap();
+    let mut f = xz::XzFile::parse(&made).unwrap();
+    let header = &mut f.streams[0].blocks[0].header;
+    header.filters[0].props = vec![0x10];
+    header.crc = crc32(&[0x02, 0x00, 0x21, 0x01, 0x10, 0x00, 0x00, 0x00]);
+    let bytes = f.write_to_vec();
+    assert_eq!(xz::decode(&bytes).unwrap(), payload);
+    let ast = round_trip(&bytes, "xz", None);
+    let out = univdreams::ast::emit(&ast);
+    assert!(out.contains("@section(\"stream\""), "{out}");
+    assert!(!out.contains("preset:"), "{out}");
+    let edited = out.replacen("0x6b, 0x65, 0x70, 0x74", "0x4b, 0x65, 0x70, 0x74", 1);
+    assert_ne!(edited, out);
+    let rebuilt = lower_any(&parse(&edited).unwrap()).unwrap();
+    assert!(xz::decode(&rebuilt).unwrap().starts_with(b"Kept"));
 }
 
 /// A bzip2 stream `bzip2 -9` made (here by Python's `bz2`) is re-made

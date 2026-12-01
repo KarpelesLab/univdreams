@@ -271,21 +271,33 @@ pub(super) fn lower_android_boot(file: &UdFile) -> Result<Vec<u8>> {
 }
 
 pub(super) fn lower_xz(file: &UdFile) -> Result<Vec<u8>> {
+    use crate::format::lzma::liblzma::Options;
+    use crate::format::xz;
     let parts = lower_parts(file, "xz")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "xz")?;
     let payload = mem
         .part("payload")
         .ok_or_else(|| b.error("no `payload` section"))?;
-    let stream = mem
-        .part("stream")
-        .ok_or_else(|| b.error("no `stream` section"))?;
-    if crate::format::xz::decode(stream).as_deref() != Some(payload) {
-        return Err(b.error(
-            "the payload no longer matches the kept stream, and xz streams can't be re-made",
-        ));
+    let check: u8 = match b.opt_int("check")? {
+        Some(_) => b.int_as("check")?,
+        None => xz::CHECK_CRC64,
+    };
+    // The kept stream while it still decodes to the payload; else the
+    // payload compressed by `xz -<preset>` (6 when none is named).
+    if b.get("preset").is_none()
+        && let Some(s) = mem.part("stream")
+        && xz::decode(s).as_deref() == Some(payload)
+    {
+        return Ok(s.to_vec());
     }
-    Ok(stream.to_vec())
+    let level: u32 = match b.opt_int("preset")? {
+        Some(_) => b.int_as("preset")?,
+        None => 6,
+    };
+    let opts = Options::preset(level, b.get("extreme").is_some())
+        .ok_or_else(|| b.error("`preset` is 4 to 9, or 3 to 9 with `extreme`"))?;
+    xz::encode(payload, check, &opts).ok_or_else(|| b.error("`check` is 0, 1, 4 or 10"))
 }
 
 pub(super) fn lower_bzip2(file: &UdFile) -> Result<Vec<u8>> {

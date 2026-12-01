@@ -231,26 +231,48 @@ pub(super) fn android_boot(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> 
 const MAX_VIEW: usize = 4 << 20;
 
 pub(super) fn xz(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
-    use crate::format::xz::XzFile;
+    use crate::format::lzma::liblzma::Options;
+    use crate::format::xz::{self, XzFile};
     let f = XzFile::parse(bytes)?;
     if !f.trailing.is_empty() || f.write_to_vec() != bytes {
         return None;
     }
     let payload = f.decode()?;
-    // No ported encoder re-makes xz streams: the stream is kept, its
-    // payload shown — as bytes when large: it can't be edited, and
-    // decompiling (and printing) a large one costs more than it shows.
-    b.raw_part("stream", bytes);
+    let check = f.streams.first().map_or(xz::CHECK_CRC64, |s| s.check);
+    // The `xz -<preset>` that makes this very file, if one does; the
+    // likeliest only for large payloads.
+    let mut presets = xz::preset_candidates(&f);
+    if payload.len() > MAX_VIEW {
+        presets.truncate(1);
+    }
+    let found = presets.into_iter().find(|&(level, extreme)| {
+        Options::preset(level, extreme)
+            .and_then(|o| xz::encode(&payload, check, &o))
+            .is_some_and(|s| s == bytes)
+    });
+    let mut fields = Vec::new();
+    if check != xz::CHECK_CRC64 {
+        fields.push(int("check", check));
+    }
+    if let Some((level, extreme)) = found {
+        fields.push(int("preset", level));
+        if extreme {
+            fields.push(int("extreme", 1u64));
+        }
+    } else {
+        b.raw_part("stream", bytes);
+        fields.push(field("stream", Value::String("stream".into())));
+    }
+    // A large payload is shown as bytes: decompiling (and printing) it
+    // costs more than it shows.
     if payload.len() > MAX_VIEW {
         b.raw_part("payload", &payload);
     } else {
         b.part("payload", b.load_addr, &payload);
     }
-    Some(vec![field("stream", Value::String("stream".into()))])
+    Some(fields)
 }
 
-/// Whether `bytes` start like a bzip2 stream: `BZh`, a level digit and
-/// a block (or end-of-stream) magic.
 pub(super) fn bzip2_header(bytes: &[u8]) -> bool {
     bytes.len() >= 10
         && bytes.starts_with(b"BZh")

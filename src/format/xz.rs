@@ -491,6 +491,121 @@ pub fn decode(data: &[u8]) -> Option<Vec<u8>> {
     XzFile::parse(data)?.decode()
 }
 
+/// The check value of `data` for check type `check`; `None` for the
+/// reserved types.
+fn check_value(check: u8, data: &[u8]) -> Option<Vec<u8>> {
+    Some(match check {
+        CHECK_NONE => Vec::new(),
+        CHECK_CRC32 => crc32(data).to_le_bytes().to_vec(),
+        CHECK_CRC64 => crc64(data).to_le_bytes().to_vec(),
+        CHECK_SHA256 => sha256(data).to_vec(),
+        _ => return None,
+    })
+}
+
+/// The xz file `xz -<level>` of xz-utils, single-threaded, writes for
+/// `payload` with check type `check`: one stream holding one block
+/// (none for an empty payload) whose header gives no sizes, its LZMA2
+/// data made by the ported liblzma encoder at `opts`. `None` for a
+/// reserved check type.
+#[must_use]
+pub fn encode(payload: &[u8], check: u8, opts: &super::lzma::liblzma::Options) -> Option<Vec<u8>> {
+    let mut blocks = Vec::new();
+    let mut records = Vec::new();
+    let check_bytes = check_value(check, payload)?;
+    if !payload.is_empty() {
+        let data = super::lzma::liblzma::lzma2_encode(payload, opts);
+        let mut header = BlockHeader {
+            compressed_size: None,
+            uncompressed_size: None,
+            filters: vec![Filter {
+                id: 0x21,
+                props: vec![opts.dict_byte()],
+            }],
+            padding: Vec::new(),
+            crc: 0,
+        };
+        header.padding = vec![0; (4 - header.size() % 4) % 4];
+        let mut hb = Vec::new();
+        header.write(&mut hb);
+        header.crc = crc32(&hb[..hb.len() - 4]);
+        let pad = (4 - (hb.len() + data.len()) % 4) % 4;
+        records.push(Record {
+            unpadded_size: (hb.len() + data.len() + check_bytes.len()) as u64,
+            uncompressed_size: payload.len() as u64,
+        });
+        blocks.push(Block {
+            header,
+            data,
+            padding: vec![0; pad],
+            check: check_bytes,
+        });
+    }
+    let mut index = Index {
+        records,
+        padding: Vec::new(),
+        crc: 0,
+    };
+    let mut ib = Vec::new();
+    index.write(&mut ib);
+    index.padding = vec![0; (4 - ib.len() % 4) % 4];
+    ib.clear();
+    index.write(&mut ib);
+    index.crc = crc32(&ib[..ib.len() - 4]);
+    let backward_size = (ib.len() / 4 - 1) as u32;
+    let mut footer = backward_size.to_le_bytes().to_vec();
+    footer.extend_from_slice(&stream_flags(check));
+    let stream = Stream {
+        check,
+        header_crc: crc32(&stream_flags(check)),
+        blocks,
+        index,
+        footer_crc: crc32(&footer),
+        backward_size,
+        footer_check: check,
+        padding: 0,
+    };
+    Some(
+        XzFile {
+            streams: vec![stream],
+            trailing: Vec::new(),
+        }
+        .write_to_vec(),
+    )
+}
+
+/// The liblzma presets whose output for `f`'s single block could be
+/// it, most likely first: those of the block's dictionary size.
+#[must_use]
+pub fn preset_candidates(f: &XzFile) -> Vec<(u32, bool)> {
+    let [s] = f.streams.as_slice() else {
+        return Vec::new();
+    };
+    let Some(props) = s
+        .blocks
+        .first()
+        .and_then(|b| b.header.filters.last())
+        .filter(|fl| fl.id == 0x21)
+        .and_then(|fl| fl.props.first())
+    else {
+        return vec![(6, false)];
+    };
+    [
+        (6, false),
+        (9, false),
+        (7, false),
+        (8, false),
+        (5, false),
+        (4, false),
+    ]
+    .into_iter()
+    .chain((3..=9).map(|l| (l, true)))
+    .filter(|&(l, e)| {
+        super::lzma::liblzma::Options::preset(l, e).is_some_and(|o| o.dict_byte() == *props)
+    })
+    .collect()
+}
+
 fn check_ok(check: u8, data: &[u8], stored: &[u8]) -> bool {
     match check {
         CHECK_CRC32 => crc32(data).to_le_bytes() == stored,
@@ -1080,5 +1195,108 @@ mod tests {
         );
         let long = sha256(&[b'a'; 1000]);
         assert_eq!(long[..4], [0x41, 0xed, 0xec, 0xe4]);
+    }
+}
+
+#[cfg(test)]
+mod encode_tests {
+    use super::*;
+    use crate::format::lzma::liblzma::Options;
+
+    fn lines() -> Vec<u8> {
+        (0..40u32)
+            .flat_map(|i| format!("line {i}: the quick brown fox {}\n", i * i % 97).into_bytes())
+            .collect()
+    }
+
+    /// Low-entropy text with copies of itself.
+    #[allow(clippy::many_single_char_names)]
+    fn text(n: usize, seed: u32) -> Vec<u8> {
+        let mut x = seed;
+        let mut out = Vec::new();
+        while out.len() < n {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            let v = (x >> 16) as usize;
+            if v.is_multiple_of(8) && out.len() > 64 {
+                let s = (v >> 3) % (out.len() - 32);
+                let e = (s + 8 + (v >> 5) % 40).min(out.len());
+                out.extend_from_within(s..e);
+            } else {
+                out.push(97 + (v % 5) as u8);
+            }
+        }
+        out.truncate(n);
+        out
+    }
+
+    fn fnv(b: &[u8]) -> u64 {
+        b.iter().fold(0xcbf2_9ce4_8422_2325, |h, &c| {
+            (h ^ u64::from(c)).wrapping_mul(0x100_0000_01b3)
+        })
+    }
+
+    fn xz(data: &[u8], check: u8, level: u32, extreme: bool) -> Vec<u8> {
+        encode(data, check, &Options::preset(level, extreme).unwrap()).unwrap()
+    }
+
+    /// Lengths and hashes of what Python's `lzma.compress` (liblzma
+    /// 5.8) writes.
+    #[test]
+    fn encodes_like_liblzma() {
+        for (data, check, level, extreme, len, hash) in [
+            (lines(), CHECK_CRC64, 6, false, 268, 0x2436_a24e_25cf_3e38),
+            (lines(), CHECK_CRC32, 9, false, 264, 0xe64e_a7a9_efd8_e605),
+            (lines(), CHECK_NONE, 6, true, 260, 0x1003_645c_58a4_57ec),
+            (lines(), CHECK_SHA256, 4, false, 300, 0x555f_7dbd_96a1_2f4d),
+            (
+                text(20_000, 1),
+                CHECK_CRC64,
+                6,
+                false,
+                3340,
+                0xbc11_6a82_1a69_7cba,
+            ),
+            (
+                text(20_000, 1),
+                CHECK_NONE,
+                6,
+                true,
+                3344,
+                0x9e56_2591_8f1c_eb00,
+            ),
+            (Vec::new(), CHECK_CRC64, 6, false, 32, 0xdb73_b919_0427_dd96),
+        ] {
+            let s = xz(&data, check, level, extreme);
+            assert_eq!((s.len(), fnv(&s)), (len, hash), "{check} {level} {extreme}");
+            assert_eq!(decode(&s).unwrap(), data);
+        }
+    }
+
+    /// Several LZMA2 chunks (the 64 KiB compressed limit), and stored
+    /// chunks for data LZMA doesn't shrink.
+    #[test]
+    fn chunks_as_liblzma_cuts_them() {
+        let s = xz(&text(1_200_000, 5), CHECK_CRC64, 6, false);
+        assert_eq!((s.len(), fnv(&s)), (190_388, 0xf660_ea31_13f5_2a2e));
+        let mut x = 1u32;
+        let noise: Vec<u8> = (0..100_000)
+            .map(|_| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (x >> 24) as u8
+            })
+            .collect();
+        let s = xz(&noise, CHECK_CRC64, 6, false);
+        assert_eq!((s.len(), fnv(&s)), (100_064, 0x5842_163f_d53f_86bc));
+        assert_eq!(decode(&s).unwrap(), noise);
+    }
+
+    #[test]
+    fn presets_from_the_dictionary() {
+        let f = XzFile::parse(&xz(&lines(), CHECK_CRC64, 9, false)).unwrap();
+        assert_eq!(preset_candidates(&f), vec![(9, false), (9, true)]);
+        let f = XzFile::parse(&xz(&lines(), CHECK_CRC64, 6, false)).unwrap();
+        assert_eq!(preset_candidates(&f)[0], (6, false));
+        assert!(Options::preset(2, false).is_none());
+        assert!(encode(b"x", 3, &Options::preset(6, false).unwrap()).is_none());
     }
 }
