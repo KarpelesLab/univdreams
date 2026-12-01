@@ -552,6 +552,7 @@ fn build_pe_items(pe: &PeFile, keep: &Keep<'_>) -> Vec<Item> {
     // between the section table end and the first section's
     // raw data needs to ride along as bytes.
     let header_end = pe_header_region_end(pe);
+    items.extend(header_drift(pe, header_end.min(bytes.len())));
 
     let mut cursor = header_end.min(bytes.len());
     for (start, end, sec_idx) in &regions {
@@ -956,6 +957,47 @@ fn byte_list(bs: &[u8]) -> Value {
 /// fields, so the decompile path no longer emits an `@raw` for
 /// them — the lower path reconstructs the bytes from the
 /// structured fields via `PeFile::from_parts`.
+/// `@raw` patches for header bytes the structured fields don't
+/// rebuild. For example, an optional header sized for PE32+ but
+/// marked PE32 (an IA-64 EFI loader) has bytes past the PE32
+/// layout that no field holds. The header is rebuilt from the
+/// parsed fields exactly as the lower path does, and every
+/// differing run (runs less than 8 bytes apart are merged) is kept
+/// as bytes.
+fn header_drift(pe: &PeFile, header_end: usize) -> Vec<Item> {
+    let bytes = pe.raw_bytes();
+    let rebuilt = PeFile::from_parts(
+        pe.kind,
+        pe.dos,
+        pe.dos_stub.clone(),
+        pe.coff.clone(),
+        pe.optional.clone(),
+        pe.image_base,
+        pe.address_of_entry_point,
+        pe.data_directories.clone(),
+        pe.sections.clone(),
+        Vec::new(),
+        bytes.len() as u64,
+    )
+    .write_to_vec();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in 0..header_end {
+        if rebuilt.get(i) == bytes.get(i) {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((_, end)) if i < *end + 8 => *end = i + 1,
+            _ => runs.push((i, i + 1)),
+        }
+    }
+    runs.into_iter()
+        .map(|(start, end)| Item::Raw {
+            addr: start as u64,
+            bytes: bytes[start..end].to_vec(),
+        })
+        .collect()
+}
+
 fn pe_header_region_end(pe: &PeFile) -> usize {
     const PE_SIG_SIZE: usize = 4;
     const COFF_HEADER_SIZE: usize = 20;

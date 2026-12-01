@@ -170,6 +170,23 @@ fn pe_fixtures_decompile_whole() {
 }
 
 #[test]
+fn pe_optional_header_sized_for_pe32_plus_but_marked_pe32() {
+    // Like an IA-64 EFI loader: a 240-byte optional header laid out as
+    // PE32+ but with the PE32 magic. The bytes past the PE32 layout,
+    // which no structured field holds, are kept as `@raw`.
+    let mut bytes = fixture("loops-mingw15-O0-x64.exe");
+    let lfanew = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+    bytes[lfanew + 24..lfanew + 26].copy_from_slice(&0x10bu16.to_le_bytes());
+    let pe = univdreams::format::pe::PeFile::parse(&bytes).expect("parse PE");
+    let v = univdreams::translate::decompile::decompile_pe_verified(&pe);
+    assert!(v.opaque.is_none(), "{:?}", v.opaque);
+    let text = univdreams::ast::emit(&v.ast);
+    let rebuilt =
+        univdreams::translate::compile::lower_to_pe(&parse(&text).expect("parse")).expect("lower");
+    assert!(rebuilt == bytes, "differs after round-trip");
+}
+
+#[test]
 fn pe_function_that_does_not_compile_back_is_kept_as_bytes() {
     // A function whose bytes the x86 codec can't re-encode: the entry
     // point's first instruction patched to a `call rel32` whose target
