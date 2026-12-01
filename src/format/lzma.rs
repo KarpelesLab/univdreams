@@ -16,6 +16,8 @@
 //! the price tables and when they are refreshed — so the output is the
 //! very stream the SDK writes. [`x86_convert`] is the SDK's x86 branch
 //! converter, which `LzmaF86Compress` runs over the data first.
+//! [`sdk19`] ports SDK 19.00's encoder, EDK2's since 2019, and [`sdk4`]
+//! SDK 4.43's C++ one (AMI Aptio IV).
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -32,6 +34,7 @@
 )]
 
 pub mod liblzma;
+pub mod sdk19;
 pub mod sdk4;
 
 /// LZMA properties as the 5-byte header gives them.
@@ -578,7 +581,16 @@ struct MatchFinder<'a> {
 }
 
 impl<'a> MatchFinder<'a> {
-    fn new(data: &'a [u8], history_size: u32, match_max_len: u32, cut_value: u32) -> Self {
+    /// `MatchFinder_Create` for `history_size`, the hash table sized
+    /// from `hash_basis`: the history size, or (SDK 18 and later) the
+    /// smaller of it and the input's size.
+    fn new(
+        data: &'a [u8],
+        history_size: u32,
+        hash_basis: u32,
+        match_max_len: u32,
+        cut_value: u32,
+    ) -> Self {
         let mut crc = [0u32; 256];
         for (i, c) in crc.iter_mut().enumerate() {
             let mut r = i as u32;
@@ -587,7 +599,7 @@ impl<'a> MatchFinder<'a> {
             }
             *c = r;
         }
-        let mut hs = history_size.wrapping_sub(1);
+        let mut hs = hash_basis.saturating_sub(1);
         hs |= hs >> 1;
         hs |= hs >> 2;
         hs |= hs >> 4;
@@ -1220,6 +1232,10 @@ struct Encoder<'a> {
     pos_align_encoder: [u16; ALIGN_TABLE_SIZE],
     len_enc: LenEnc,
     rep_len_enc: LenEnc,
+    /// The stream being re-made, when checking: encoding stops at the
+    /// first byte that differs.
+    expect: Option<&'a [u8]>,
+    checked: usize,
 }
 
 impl<'a> Encoder<'a> {
@@ -1236,7 +1252,13 @@ impl<'a> Encoder<'a> {
             dist_table_size += 1;
         }
         let mut e = Box::new(Encoder {
-            mf: MatchFinder::new(data, dict_size, num_fast_bytes, 16 + num_fast_bytes / 2),
+            mf: MatchFinder::new(
+                data,
+                dict_size,
+                dict_size,
+                num_fast_bytes,
+                16 + num_fast_bytes / 2,
+            ),
             rc: RangeEnc {
                 low: 0,
                 range: u32::MAX,
@@ -1277,6 +1299,8 @@ impl<'a> Encoder<'a> {
             pos_align_encoder: [PROB_INIT; ALIGN_TABLE_SIZE],
             len_enc: LenEnc::new(),
             rep_len_enc: LenEnc::new(),
+            expect: None,
+            checked: 0,
         });
         // LzmaEnc_InitPrices.
         e.fill_distances_prices();
@@ -1952,7 +1976,8 @@ impl<'a> Encoder<'a> {
     }
 
     /// `LzmaEnc_CodeOneBlock` run to the end of the input, then `Flush`.
-    fn encode(&mut self) {
+    /// False when it stopped early, off the expected stream.
+    fn encode(&mut self) -> bool {
         let mut now_pos = 0u32;
         if self.mf.avail() != 0 {
             self.read_match_distances();
@@ -2071,13 +2096,30 @@ impl<'a> Encoder<'a> {
                     if self.mf.avail() == 0 {
                         break;
                     }
+                    if !on_track(&self.rc.out, self.expect, &mut self.checked) {
+                        return false;
+                    }
                 }
             }
         }
         for _ in 0..5 {
             self.rc.shift_low();
         }
+        true
     }
+}
+
+/// Whether `out`, a stream being written, still agrees with `expect`
+/// (when there is one to agree with); `checked` bytes of it already do.
+fn on_track(out: &[u8], expect: Option<&[u8]>, checked: &mut usize) -> bool {
+    let Some(want) = expect else {
+        return true;
+    };
+    if out.len() > want.len() || out[*checked..] != want[*checked..out.len()] {
+        return false;
+    }
+    *checked = out.len();
+    true
 }
 
 /// The stream EDK2's `LzmaCompress` (LZMA SDK 16.04, level 5 defaults,
@@ -2098,6 +2140,27 @@ pub fn encode_alone(data: &[u8], props: &Props) -> Vec<u8> {
 /// `cbfstool` runs the encoder at 273.
 #[must_use]
 pub fn encode_alone_fb(data: &[u8], props: &Props, fb: u32) -> Vec<u8> {
+    let mut enc = setup(data, *props, fb);
+    enc.encode();
+    std::mem::take(&mut enc.rc.out)
+}
+
+/// Whether [`encode_alone`] makes `stream` of `data`; stops at the
+/// first byte that differs, so a stream from another encoder costs
+/// little.
+#[must_use]
+pub fn remakes(data: &[u8], props: &Props, stream: &[u8]) -> bool {
+    let mut enc = setup(data, *props, 32);
+    if !stream.starts_with(&enc.rc.out) {
+        return false;
+    }
+    enc.checked = enc.rc.out.len();
+    enc.expect = Some(stream);
+    enc.encode() && enc.rc.out == stream
+}
+
+/// The encoder for `data`, its stream's header written.
+fn setup(data: &[u8], props: Props, fb: u32) -> Box<Encoder<'_>> {
     let fb = fb.clamp(5, MATCH_LEN_MAX);
     let lc = props.lc.min(8);
     let lp = props.lp.min(4);
@@ -2108,6 +2171,24 @@ pub fn encode_alone_fb(data: &[u8], props: &Props, fb: u32) -> Vec<u8> {
     };
     let mut header = Vec::with_capacity(13);
     header.push((pb * 5 + lp) * 9 + lc);
+    header.extend_from_slice(&header_dict_size(dict_size).to_le_bytes());
+    header.extend_from_slice(&(data.len() as u64).to_le_bytes());
+
+    let mut enc = Encoder::new(
+        data,
+        u32::from(lc),
+        u32::from(lp),
+        u32::from(pb),
+        dict_size,
+        fb,
+    );
+    enc.rc.out = header;
+    enc
+}
+
+/// The dictionary size `LzmaEnc_WriteProperties` writes for `dict_size`:
+/// rounded up to a MiB from 4 MiB, else to 2 or 3 times a power of two.
+fn header_dict_size(dict_size: u32) -> u32 {
     let mut hd = dict_size;
     if hd >= 1 << 22 {
         let mask = (1u32 << 20) - 1;
@@ -2126,20 +2207,7 @@ pub fn encode_alone_fb(data: &[u8], props: &Props, fb: u32) -> Vec<u8> {
             }
         }
     }
-    header.extend_from_slice(&hd.to_le_bytes());
-    header.extend_from_slice(&(data.len() as u64).to_le_bytes());
-
-    let mut enc = Encoder::new(
-        data,
-        u32::from(lc),
-        u32::from(lp),
-        u32::from(pb),
-        dict_size,
-        fb,
-    );
-    enc.rc.out = header;
-    enc.encode();
-    std::mem::take(&mut enc.rc.out)
+    hd
 }
 
 /// x86 BCJ filter (LZMA SDK Bra86.c `x86_Convert`), encoding and

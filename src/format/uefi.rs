@@ -752,6 +752,10 @@ pub enum Codec {
     LzmaSdk4(crate::format::lzma::Props),
     /// [`Codec::LzmaSdk4`] over x86-filtered data.
     LzmaF86Sdk4(crate::format::lzma::Props),
+    /// LZMA by SDK 19.00's encoder (EDK2 since 2019, newer Aptio V).
+    LzmaSdk19(crate::format::lzma::Props),
+    /// [`Codec::LzmaSdk19`] over x86-filtered data.
+    LzmaF86Sdk19(crate::format::lzma::Props),
 }
 
 impl Codec {
@@ -765,6 +769,8 @@ impl Codec {
             Self::LzmaF86(_) => "lzma_f86",
             Self::LzmaSdk4(_) => "lzma_sdk4",
             Self::LzmaF86Sdk4(_) => "lzma_f86_sdk4",
+            Self::LzmaSdk19(_) => "lzma_sdk19",
+            Self::LzmaF86Sdk19(_) => "lzma_f86_sdk19",
         }
     }
 
@@ -775,15 +781,47 @@ impl Codec {
         match self {
             Self::Tiano => tiano::decompress(stream, tiano::Version::Tiano),
             Self::Efi => tiano::decompress(stream, tiano::Version::Efi),
-            Self::Lzma(_) | Self::LzmaF86(_) | Self::LzmaSdk4(_) | Self::LzmaF86Sdk4(_) => {
+            Self::Lzma(_)
+            | Self::LzmaF86(_)
+            | Self::LzmaSdk4(_)
+            | Self::LzmaF86Sdk4(_)
+            | Self::LzmaSdk19(_)
+            | Self::LzmaF86Sdk19(_) => {
                 let (_, mut out, used) = lzma::decode_alone(stream)?;
                 if used != stream.len() {
                     return None;
                 }
-                if matches!(self, Self::LzmaF86(_) | Self::LzmaF86Sdk4(_)) {
+                if self.x86_filtered() {
                     lzma::x86_convert(&mut out, false);
                 }
                 Some(out)
+            }
+        }
+    }
+
+    fn x86_filtered(self) -> bool {
+        matches!(
+            self,
+            Self::LzmaF86(_) | Self::LzmaF86Sdk4(_) | Self::LzmaF86Sdk19(_)
+        )
+    }
+
+    fn cache_key(self, data: &[u8]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("{self:?}").hash(&mut h);
+        data.hash(&mut h);
+        h.finish()
+    }
+
+    fn remember(key: u64, data: &[u8], out: &[u8]) {
+        if data.len() >= 64 << 10
+            && let Ok(mut c) = ENCODED.lock()
+        {
+            c.push((key, out.to_vec()));
+            let mut total: usize = c.iter().map(|(_, v)| v.len()).sum();
+            while total > 64 << 20 && c.len() > 1 {
+                total -= c.remove(0).1.len();
             }
         }
     }
@@ -793,11 +831,7 @@ impl Codec {
     /// the check that the source compiles back makes it again.
     #[must_use]
     pub fn encode(self, data: &[u8]) -> Vec<u8> {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        format!("{self:?}").hash(&mut h);
-        data.hash(&mut h);
-        let key = h.finish();
+        let key = self.cache_key(data);
         if let Some(hit) = ENCODED
             .lock()
             .ok()
@@ -806,16 +840,32 @@ impl Codec {
             return hit;
         }
         let out = self.encode_uncached(data);
-        if data.len() >= 64 << 10
-            && let Ok(mut c) = ENCODED.lock()
-        {
-            c.push((key, out.clone()));
-            let mut total: usize = c.iter().map(|(_, v)| v.len()).sum();
-            while total > 64 << 20 && c.len() > 1 {
-                total -= c.remove(0).1.len();
-            }
-        }
+        Self::remember(key, data, &out);
         out
+    }
+
+    /// Whether [`Codec::encode`] makes `stream` of `data`. The 16.04
+    /// and 19.00 LZMA encoders stop at the first byte that differs, so
+    /// trying the wrong one costs little.
+    #[must_use]
+    pub fn remakes(self, data: &[u8], stream: &[u8]) -> bool {
+        use crate::format::lzma;
+        let filtered = |d: &[u8]| {
+            let mut d = d.to_vec();
+            lzma::x86_convert(&mut d, true);
+            d
+        };
+        let same = match self {
+            Self::Lzma(p) => lzma::remakes(data, &p, stream),
+            Self::LzmaF86(p) => lzma::remakes(&filtered(data), &p, stream),
+            Self::LzmaSdk19(p) => lzma::sdk19::remakes(data, &p, stream),
+            Self::LzmaF86Sdk19(p) => lzma::sdk19::remakes(&filtered(data), &p, stream),
+            _ => return self.encode(data) == stream,
+        };
+        if same {
+            Self::remember(self.cache_key(data), data, stream);
+        }
+        same
     }
 
     fn encode_uncached(self, data: &[u8]) -> Vec<u8> {
@@ -837,6 +887,12 @@ impl Codec {
                 let mut d = data.to_vec();
                 lzma::x86_convert(&mut d, true);
                 lzma::sdk4::encode_alone(&d, &p, true).unwrap_or_else(|| lzma::encode_alone(&d, &p))
+            }
+            Self::LzmaSdk19(p) => lzma::sdk19::encode_alone(data, &p),
+            Self::LzmaF86Sdk19(p) => {
+                let mut d = data.to_vec();
+                lzma::x86_convert(&mut d, true);
+                lzma::sdk19::encode_alone(&d, &p)
             }
         }
     }

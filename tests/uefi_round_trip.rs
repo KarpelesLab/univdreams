@@ -300,6 +300,43 @@ fn aptio4_lzma_sections_are_remade() {
     assert!(!again.contains("stream:"), "{again}");
 }
 
+/// Newer Aptio V's LZMA: EDK2's `LzmaCompress` on LZMA SDK 19.00, in an
+/// LZMA GUID-defined section. Re-made by the 19.00 port, and an edited
+/// payload compressed by it.
+#[test]
+fn sdk19_lzma_sections_are_remade() {
+    use univdreams::format::lzma;
+    // Short matches over few symbols: the two parsers part ways.
+    let mut x = 7u32;
+    let noise: Vec<u8> = (0..4000)
+        .map(|_| {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            u8::try_from((x >> 16) & 3).unwrap()
+        })
+        .collect();
+    let inner = secs(&[
+        sec(section::RAW, &b"compressible ".repeat(40)),
+        sec(section::RAW, &noise),
+    ]);
+    let props = lzma::Props::default();
+    let stream = lzma::sdk19::encode_alone(&inner, &props);
+    assert_ne!(stream, lzma::encode_alone(&inner, &props));
+    let fv = volume(
+        &[file(1, 0x02, 0, &guided(uefi::LZMA_GUID, 1, &[], &stream))],
+        0x2000,
+    );
+    let text = round_trip(&fv, "uefi_fv");
+    assert!(text.contains("codec: \"lzma_sdk19\""), "{text}");
+    assert!(!text.contains("stream:"), "{text}");
+    let edited = text.replace("0x63, 0x6f, 0x6d, 0x70", "0x43, 0x4f, 0x4d, 0x50");
+    assert_ne!(edited, text);
+    let out = lower_any(&parse(&edited).unwrap()).unwrap();
+    let again = univdreams::ast::emit(&decompile_container(&out, None).unwrap());
+    assert!(again.contains("codec: \"lzma_sdk19\""), "{again}");
+    assert!(again.contains("0x43, 0x4f, 0x4d, 0x50"), "{again}");
+    assert!(!again.contains("stream:"), "{again}");
+}
+
 /// A stream no known compressor re-makes (here liblzma's, with an end
 /// marker) is kept as it is, its decoded sections shown alongside.
 #[test]

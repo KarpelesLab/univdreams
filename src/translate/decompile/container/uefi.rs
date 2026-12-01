@@ -375,7 +375,13 @@ fn te_as_pe(body: &[u8]) -> Option<Vec<u8>> {
 
 /// The props fields an LZMA codec writes.
 fn props_fields(c: Codec, e: &mut Vec<Field>) {
-    if let Codec::Lzma(p) | Codec::LzmaF86(p) | Codec::LzmaSdk4(p) | Codec::LzmaF86Sdk4(p) = c {
+    if let Codec::Lzma(p)
+    | Codec::LzmaF86(p)
+    | Codec::LzmaSdk4(p)
+    | Codec::LzmaF86Sdk4(p)
+    | Codec::LzmaSdk19(p)
+    | Codec::LzmaF86Sdk19(p) = c
+    {
         if (p.lc, p.lp, p.pb) != (3, 0, 2) {
             e.push(int("lc", p.lc));
             e.push(int("lp", p.lp));
@@ -390,16 +396,16 @@ fn props_fields(c: Codec, e: &mut Vec<Field>) {
 /// The codec candidates for a stream, in the order tried.
 fn candidates(stream: &[u8], lzma_kind: Option<bool>) -> Vec<Codec> {
     match lzma_kind {
-        // 16.04's encoder never writes an end marker after a known
-        // size; SDK 4.43's as AMI ran it always does.
+        // 16.04's and 19.00's encoders never write an end marker
+        // after a known size; SDK 4.43's as AMI ran it always does.
         Some(f86) => match crate::format::lzma::decode_alone_marked(stream) {
             Some((p, _, _, marked)) => {
                 let known = stream.get(5..13).is_some_and(|s| s != [0xFF; 8]);
                 match (marked && known, f86) {
                     (true, true) => vec![Codec::LzmaF86Sdk4(p)],
                     (true, false) => vec![Codec::LzmaSdk4(p)],
-                    (false, true) => vec![Codec::LzmaF86(p)],
-                    (false, false) => vec![Codec::Lzma(p)],
+                    (false, true) => vec![Codec::LzmaF86(p), Codec::LzmaF86Sdk19(p)],
+                    (false, false) => vec![Codec::Lzma(p), Codec::LzmaSdk19(p)],
                 }
             }
             None => Vec::new(),
@@ -416,7 +422,7 @@ fn decode_stream(stream: &[u8], codecs: &[Codec]) -> Option<(Codec, Vec<u8>, boo
         let Some(out) = c.decode(stream) else {
             continue;
         };
-        if c.encode(&out) == stream {
+        if c.remakes(&out, stream) {
             return Some((c, out, true));
         }
         first.get_or_insert((c, out, false));

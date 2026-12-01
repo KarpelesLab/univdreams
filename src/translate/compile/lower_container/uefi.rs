@@ -229,6 +229,8 @@ fn codec(s: &Fields) -> Result<Codec> {
         "lzma_f86" => Codec::LzmaF86(props()?),
         "lzma_sdk4" => Codec::LzmaSdk4(props()?),
         "lzma_f86_sdk4" => Codec::LzmaF86Sdk4(props()?),
+        "lzma_sdk19" => Codec::LzmaSdk19(props()?),
+        "lzma_f86_sdk19" => Codec::LzmaF86Sdk19(props()?),
         other => return Err(s.error(format!("unknown codec {other:?}"))),
     })
 }
