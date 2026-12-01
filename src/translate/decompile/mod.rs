@@ -1714,7 +1714,7 @@ fn decode_function(
             .map_err(Error::Aarch64Decode)
             .map(|insns| {
                 let lifted = crate::arch::aarch64::lift_function(f.name.clone(), &insns);
-                aarch64::build_function(&lifted, name_at)
+                aarch64::build_function(&lifted, name_at, lookup)
             }),
         Arch::Bpf { variant } => crate::arch::bpf::decode(slice, f.addr.0, variant)
             .map_err(Error::BpfDecode)

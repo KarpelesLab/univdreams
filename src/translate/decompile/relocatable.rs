@@ -34,15 +34,24 @@ const SHN_LORESERVE: u64 = 0xff00;
 /// `elf`, a relocatable object, with each allocated section at its own
 /// address, in section order and aligned as the section asks. `None`
 /// for anything else, or an object whose sections already have
-/// addresses. eBPF objects keep their sections at 0: their programs
-/// are one per section and their relocations are read as such.
+/// addresses that don't overlap (some do: `ld -r` with a linker script
+/// places Linux arm64 modules' `.plt` sections, and leaves the rest
+/// at 0). eBPF objects keep their sections at 0: their programs are
+/// one per section and their relocations are read as such.
 #[must_use]
 pub fn laid_out(elf: &Elf64File) -> Option<Elf64File> {
     if elf.ehdr.e_type != ET_REL || matches!(elf.ehdr.e_machine, EM_BPF | EM_SBF) {
         return None;
     }
     let alloc = |sh: &crate::format::elf::Shdr64| sh.sh_flags & SHF_ALLOC != 0;
-    if elf.shdrs.iter().any(|sh| alloc(sh) && sh.sh_addr != 0) {
+    let mut ranges: Vec<(u64, u64)> = elf
+        .shdrs
+        .iter()
+        .filter(|sh| alloc(sh) && sh.sh_size > 0)
+        .map(|sh| (sh.sh_addr, sh.sh_addr.saturating_add(sh.sh_size)))
+        .collect();
+    ranges.sort_unstable();
+    if ranges.windows(2).all(|w| w[0].1 <= w[1].0) {
         return None;
     }
     let mut view = elf.clone();
@@ -150,9 +159,12 @@ impl Relocs {
             };
             let addend = if rela {
                 sign_extend(read(entry, 2 * word, word, be), word)
+            } else if view.ehdr.e_machine != EM_386 {
+                // Elsewhere (ARM, MIPS) the addend is spread over the
+                // instruction's bits.
+                0
             } else {
-                // The field holds the addend; 4 bytes on the machines
-                // whose references are named.
+                // i386: the 4-byte field holds the addend.
                 let Some(field) = usize::try_from(offset)
                     .ok()
                     .and_then(|o| target_data.get(o..o.checked_add(4)?))
@@ -305,6 +317,17 @@ mod tests {
         assert_eq!(addr(".text._Z5twiceILi3EEii"), 0x40);
         // Already laid out: nothing to do.
         assert!(laid_out(&view).is_none());
+    }
+
+    #[test]
+    fn a_section_with_an_address_of_its_own_does_not_stop_the_layout() {
+        // As `ld -r` with Linux's arm64 module script places `.plt`.
+        let mut elf = fixture("comdat-groups-gcc-O0.o");
+        let (idx, _, _) = elf.section_by_name(".note.gnu.property").unwrap();
+        elf.shdrs[idx].sh_addr = 0x1000;
+        let view = laid_out(&elf).unwrap();
+        let (_, sh, _) = view.section_by_name(".text._Z5twiceILi3EEii").unwrap();
+        assert_eq!(sh.sh_addr, 0x40);
     }
 
     #[test]

@@ -99,6 +99,36 @@ fn object_with_a_section_per_function() {
     }
 }
 
+/// `clang --target=aarch64-linux-gnu -O1 -fno-inline -ffunction-sections
+/// -c` of
+///
+/// ```c
+/// void ext(int);
+/// void stop(void) __attribute__((noreturn));
+/// static int twice(int x) { return x * 2; }
+/// int add(int a, int b) { return twice(a) + b; }
+/// void fail(int code) { ext(code); stop(); }
+/// int last(int x) { return add(x, x); }
+/// ```
+#[test]
+fn aarch64_object_branches_are_named_by_relocation() {
+    let v = verified(&fixture("function-sections-clang-O1-aarch64.o"));
+    assert!(v.opaque.is_none(), "{:?}", v.opaque);
+    assert!(v.raw_functions.is_empty(), "{:?}", v.raw_functions);
+    let text = univdreams::ast::emit(&v.ast);
+    for f in ["twice", "add", "fail", "last"] {
+        assert!(text.contains(&format!("fn {f}(")), "no `{f}`\n{text}");
+    }
+    // `bl` / `b` encode offset 0 until linked: the relocation names
+    // the callee (`.text.twice` is a section symbol).
+    for callee in ["twice", "ext", "stop", "add"] {
+        assert!(
+            text.contains(&format!("// -> {callee}\n")),
+            "{callee}\n{text}"
+        );
+    }
+}
+
 #[cfg(feature = "sleigh")]
 #[test]
 fn arm_mapping_symbols_pick_thumb_arm_and_data() {
