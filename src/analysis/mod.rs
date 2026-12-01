@@ -122,6 +122,11 @@ pub fn discover_functions(elf: &Elf64File) -> Result<FunctionMap> {
     }
 
     map.end_at_plt_thunks();
+    // An object's sections all start at 0: there, overlapping
+    // addresses don't mean overlapping functions.
+    if elf.ehdr.e_type != crate::translate::decompile::relocatable::ET_REL {
+        map.end_at_next_function();
+    }
     fill_in_sizes_from_neighbors(&mut map, elf);
 
     Ok(map)

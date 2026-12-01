@@ -149,6 +149,22 @@ impl FunctionMap {
         self.by_addr.get(&addr)
     }
 
+    /// Shorten every function that runs into the next one so it ends
+    /// where that one starts: an `.eh_frame` FDE can cover a function
+    /// and the cleanup handler a symbol names after it (glibc's
+    /// hand-written `pthread_cond_wait`), and the two can't both hold
+    /// those bytes.
+    pub fn end_at_next_function(&mut self) {
+        let starts: Vec<u64> = self.by_addr.keys().copied().collect();
+        for (i, f) in self.by_addr.values_mut().enumerate() {
+            if let Some(&next) = starts.get(i + 1)
+                && f.addr.0.saturating_add(f.size) > next
+            {
+                f.size = next - f.addr.0;
+            }
+        }
+    }
+
     /// Shorten every function that runs into a PLT thunk so it ends
     /// where the thunk starts. A PLT's first entry (`PLT0`) has no
     /// relocation of its own, so an `.eh_frame` FDE covering the whole
@@ -201,6 +217,18 @@ mod tests {
         let m = FunctionMap::new();
         assert!(m.is_empty());
         assert_eq!(m.len(), 0);
+    }
+
+    #[test]
+    fn a_function_ends_where_the_next_starts() {
+        // An FDE covering both `pthread_cond_wait` and the cleanup
+        // handler after it; the symbol for the handler.
+        let mut m = FunctionMap::new();
+        m.insert(func(0xbcc0, 0x2f3, "cond_wait", FunctionSource::EhFrame));
+        m.insert(func(0xbed0, 0xe3, "cleanup", FunctionSource::SymTab));
+        m.end_at_next_function();
+        assert_eq!(m.get(0xbcc0).unwrap().size, 0x210);
+        assert_eq!(m.get(0xbed0).unwrap().size, 0xe3);
     }
 
     #[test]
