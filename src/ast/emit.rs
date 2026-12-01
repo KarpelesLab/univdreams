@@ -126,6 +126,25 @@ fn emit_notes(out: &mut String, addr: u64, entries: &[crate::ast::NoteEntry], de
     writeln!(out, "{indent}])").unwrap();
 }
 
+/// Whether `text` is one `[…]` group: `[a + b]`, not `[a] + [b]`.
+fn is_one_bracket_group(text: &str) -> bool {
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && i + 1 != text.len() {
+                    return false;
+                }
+            }
+            _ if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    depth == 0 && text.starts_with('[')
+}
+
 fn emit_section(out: &mut String, name: &str, addr: u64, items: &[Item], depth: usize) {
     let indent = " ".repeat(depth * 4);
     writeln!(
@@ -394,8 +413,8 @@ fn emit_stmt(out: &mut String, stmt: &Stmt, indent: &str) {
             // written as is; any other target (an import by ordinal,
             // `COREDLL@199`, a mangled `?f@@YAXXZ`, `&sym`, a constant)
             // is quoted, which the parser reads as the call target.
-            let plain = name.split("->").all(is_identifier)
-                || (name.starts_with('[') && name.ends_with(']') && lexes(name));
+            let plain =
+                name.split("->").all(is_identifier) || (is_one_bracket_group(name) && lexes(name));
             if plain {
                 write!(out, "{indent}{name}(").unwrap();
             } else {
@@ -1461,6 +1480,10 @@ mod tests {
             // `call eax` with eax known to be 0.
             ("0", &["0x804d328"][..]),
             ("0x401000", &[][..]),
+            // `call eax` with eax = `[a] + [b]` (an i386 object's
+            // placeholder addresses).
+            ("[0xc] + [0x14]", &["[0]"][..]),
+            ("[esp + 0x10]", &[][..]),
         ] {
             let text = emit(&call(name, args));
             crate::translate::compile::parse(&text)
