@@ -23,6 +23,10 @@ Silicon (AMX) variant and the compiler specs are left out. univdreams
 has its own AArch64 decoder for lifting: this specification gives the
 instruction text, and the calls and jumps of code read without
 sections. A64 instructions are little-endian in both languages.
+Changes are marked `univdreams:` in `AARCH64base.sinc`: BFM is shown as
+its BFI and BFC aliases, and ORR (immediate) from the zero register as
+MOV unless MOVZ or MOVN could write the value, as GNU objdump picks
+them.
 
 ## Specifications not from Ghidra
 

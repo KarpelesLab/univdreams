@@ -803,6 +803,14 @@ mod tests {
             (0xf940_0000, "ldr x0, [x0]"),
             (0x5280_0020, "mov w0, #0x1"),
             (0x531a_6408, "lsl w8, w0, #0x6"),
+            // Preferred aliases, as GNU objdump picks them (univdreams'
+            // changes to the specification).
+            (0x3306_0509, "bfi w9, w8, #0x1a, #0x2"),
+            (0xb37f_03e0, "bfc x0, #0x1, #0x1"),
+            (0x321d_03e0, "orr w0, wzr, #0x8"),
+            (0xb240_bfe0, "orr x0, xzr, #0xffffffffffff"),
+            (0x3200_c3ea, "mov w10, #0x1010101"),
+            (0xb240_7fe0, "mov x0, #0xffffffff"),
             (0x4ea1_1c20, "mov v0.16B, v1.16B"),
             (0xd538_521c, "mrs x28, esr_el1"),
             (0xd503_233f, "paciasp"),

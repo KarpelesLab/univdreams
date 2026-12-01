@@ -741,8 +741,26 @@ is b_2531=0x2a & o1=0 & Addr19 & o0=1 & BranchCondOp
 # AUNIT --inst x33000000/mask=xffe08000 --status pass
 # if sf == '0' && (N != '0' || immr<5> (b_21) != '0' || imms<5> (b_15) != '0') then ReservedValue();
 
-:bfm Rd_GPR32, Rn_GPR32, ImmR_bitfield32_imm, ImmS_bitfield32_imm
-is sf=0 & opc=1 & b_2428=0x13 & b_2323=0 & n=0 & b_21=0 & b_15=0 & ImmR_bitfield32_imm & ImmS_bitfield32_imm & ImmRConst32 & Rn_GPR32 & Rd_GPR32 & Rd_GPR64 & DecodeWMask32 & DecodeTMask32
+# univdreams: BFI/BFC operands: lsb = -immr MOD datasize, width = imms + 1.
+bfi_lsb32: "#"^imm is ImmR [ imm = 32 - ImmR; ] { export *[const]:4 imm; }
+bfi_lsb64: "#"^imm is ImmR [ imm = 64 - ImmR; ] { export *[const]:4 imm; }
+bfi_width: "#"^imm is ImmS [ imm = ImmS + 1; ] { export *[const]:4 imm; }
+
+# univdreams: shown as its preferred aliases, BFI (and BFC when Rn is the
+# zero register) as GNU objdump does; BFM is only chosen for imms < immr.
+:bfi Rd_GPR32, Rn_GPR32, bfi_lsb32, bfi_width
+is ImmS_LT_ImmR=1 & sf=0 & opc=1 & b_2428=0x13 & b_2323=0 & n=0 & b_21=0 & b_15=0 & ImmR_bitfield32_imm & ImmS_bitfield32_imm & ImmRConst32 & Rn_GPR32 & Rd_GPR32 & Rd_GPR64 & DecodeWMask32 & DecodeTMask32 & bfi_lsb32 & bfi_width & Rn!=0x1f
+{
+	local wmask:4 = DecodeWMask32;
+	local tmask:4 = DecodeTMask32;
+	local dst:4 = Rd_GPR32;
+	local src:4 = Rn_GPR32;
+	local bot:4 = (dst & ~(wmask)) | (((src>>ImmRConst32)|(src<<(32-ImmRConst32))) & wmask);
+	Rd_GPR64 = zext((dst & ~(tmask)) | (bot & tmask));
+}
+
+:bfc Rd_GPR32, bfi_lsb32, bfi_width
+is ImmS_LT_ImmR=1 & sf=0 & opc=1 & b_2428=0x13 & b_2323=0 & n=0 & b_21=0 & b_15=0 & ImmR_bitfield32_imm & ImmS_bitfield32_imm & ImmRConst32 & Rn_GPR32 & Rd_GPR32 & Rd_GPR64 & DecodeWMask32 & DecodeTMask32 & bfi_lsb32 & bfi_width & Rn=0x1f
 {
 	local wmask:4 = DecodeWMask32;
 	local tmask:4 = DecodeTMask32;
@@ -759,8 +777,21 @@ is sf=0 & opc=1 & b_2428=0x13 & b_2323=0 & n=0 & b_21=0 & b_15=0 & ImmR_bitfield
 # CONSTRUCT xb3400002/mask=xffc00002 MATCHED 4 DOCUMENTED OPCODES
 # AUNIT --inst xb3400002/mask=xffc00002 --status pass
 
-:bfm Rd_GPR64, Rn_GPR64, ImmR_bitfield64_imm, ImmS_bitfield64_imm
-is ImmS_LT_ImmR=1 & sf=1 & opc=1 & b_2428=0x13 & b_2323=0 & n=1 & ImmR_bitfield64_imm & ImmRConst64 & ImmS_bitfield64_imm & Rn_GPR64 & Rd_GPR64 & DecodeWMask64 & DecodeTMask64
+# univdreams: shown as its preferred aliases, BFI (and BFC when Rn is the
+# zero register) as GNU objdump does; BFM is only chosen for imms < immr.
+:bfi Rd_GPR64, Rn_GPR64, bfi_lsb64, bfi_width
+is ImmS_LT_ImmR=1 & sf=1 & opc=1 & b_2428=0x13 & b_2323=0 & n=1 & ImmR_bitfield64_imm & ImmRConst64 & ImmS_bitfield64_imm & Rn_GPR64 & Rd_GPR64 & DecodeWMask64 & DecodeTMask64 & bfi_lsb64 & bfi_width & Rn!=0x1f
+{
+	local wmask:8 = DecodeWMask64;
+	local tmask:8 = DecodeTMask64;
+	local dst:8 = Rd_GPR64;
+	local src:8 = Rn_GPR64;
+	local bot:8 = (dst & ~(wmask)) | (((src>>ImmRConst64)|(src<<(64-ImmRConst64))) & wmask);
+	Rd_GPR64 = (dst & ~(tmask)) | (bot & tmask);
+}
+
+:bfc Rd_GPR64, bfi_lsb64, bfi_width
+is ImmS_LT_ImmR=1 & sf=1 & opc=1 & b_2428=0x13 & b_2323=0 & n=1 & ImmR_bitfield64_imm & ImmRConst64 & ImmS_bitfield64_imm & Rn_GPR64 & Rd_GPR64 & DecodeWMask64 & DecodeTMask64 & bfi_lsb64 & bfi_width & Rn=0x1f
 {
 	local wmask:8 = DecodeWMask64;
 	local tmask:8 = DecodeTMask64;
@@ -3868,8 +3899,38 @@ is sf=1 & opc=2 & b_2428=0x12 & b_2323=1 & FullImm_movz64_imm & Rd_GPR64
 # CONSTRUCT x320003e0/mask=xffe0ffe0 MATCHED 2 DOCUMENTED OPCODES
 # AUNIT --inst x320003e0/mask=xffe0ffe0 --status pass
 
+# univdreams: ORR (immediate) from the zero register is shown as MOV (bitmask
+# immediate) unless MOVZ or MOVN could write the value, as GNU objdump and
+# LLVM decide (Ghidra showed MOV only for imms = 0). MOVZ: imms < 16 and
+# -immr MOD 16 <= 15 - imms, so immr MOD 16 (b_1619) is 0 or more than imms.
+# MOVN (at most 16 zeros in one halfword): imms >= immr MOD 16 + datasize - 17.
+# 32-bit needs imms<5> = 0, 64-bit N = 1.
+:orr Rd_GPR32wsp, Rn_GPR32, DecodeWMask32
+is sf=0 & opc=1 & b_2428=0x12 & b_2223=0 & b_15=0 & ImmS<16 & b_1619=0 & DecodeWMask32 & aa_Xn=31 & Rn_GPR32 & Rd_GPR32wsp & Rd_GPR64xsp
+{
+	# special case ORR
+	tmp_1:4 = DecodeWMask32;
+	Rd_GPR64xsp = zext(tmp_1);
+}
+
+:orr Rd_GPR32wsp, Rn_GPR32, DecodeWMask32
+is sf=0 & opc=1 & b_2428=0x12 & b_2223=0 & b_15=0 & ImmS<b_1619 & DecodeWMask32 & aa_Xn=31 & Rn_GPR32 & Rd_GPR32wsp & Rd_GPR64xsp
+{
+	# special case ORR
+	tmp_1:4 = DecodeWMask32;
+	Rd_GPR64xsp = zext(tmp_1);
+}
+
+:orr Rd_GPR32wsp, Rn_GPR32, DecodeWMask32
+is sf=0 & opc=1 & b_2428=0x12 & b_2223=0 & b_15=0 & ImmS>=b_1619+15 & DecodeWMask32 & aa_Xn=31 & Rn_GPR32 & Rd_GPR32wsp & Rd_GPR64xsp
+{
+	# special case ORR
+	tmp_1:4 = DecodeWMask32;
+	Rd_GPR64xsp = zext(tmp_1);
+}
+
 :mov Rd_GPR32wsp, DecodeWMask32
-is sf=0 & opc=1 & b_2428=0x12 & b_2223=0 & N=0 & imm6=0 & DecodeWMask32 & aa_Xn=31 & Rd_GPR32wsp & Rd_GPR64xsp
+is sf=0 & opc=1 & b_2428=0x12 & b_2223=0 & DecodeWMask32 & aa_Xn=31 & Rd_GPR32wsp & Rd_GPR64xsp
 {
 	# special case ORR
 	tmp_1:4 = DecodeWMask32;
@@ -3881,8 +3942,38 @@ is sf=0 & opc=1 & b_2428=0x12 & b_2223=0 & N=0 & imm6=0 & DecodeWMask32 & aa_Xn=
 # CONSTRUCT xb20003e0/mask=xffc0ffe0 MATCHED 2 DOCUMENTED OPCODES
 # AUNIT --inst xb20003e0/mask=xffc0ffe0 --status pass
 
+# univdreams: ORR (immediate) from the zero register is shown as MOV (bitmask
+# immediate) unless MOVZ or MOVN could write the value, as GNU objdump and
+# LLVM decide (Ghidra showed MOV only for imms = 0). MOVZ: imms < 16 and
+# -immr MOD 16 <= 15 - imms, so immr MOD 16 (b_1619) is 0 or more than imms.
+# MOVN (at most 16 zeros in one halfword): imms >= immr MOD 16 + datasize - 17.
+# 32-bit needs imms<5> = 0, 64-bit N = 1.
+:orr Rd_GPR64xsp, Rn_GPR64, DecodeWMask64
+is sf=1 & opc=1 & b_2428=0x12 & b_2323=0 & n=1 & ImmS<16 & b_1619=0 & DecodeWMask64 & aa_Xn=31 & Rn_GPR64 & Rd_GPR64xsp
+{
+	# special case of ORR
+	tmp_1:8 = DecodeWMask64;
+	Rd_GPR64xsp = tmp_1;
+}
+
+:orr Rd_GPR64xsp, Rn_GPR64, DecodeWMask64
+is sf=1 & opc=1 & b_2428=0x12 & b_2323=0 & n=1 & ImmS<b_1619 & DecodeWMask64 & aa_Xn=31 & Rn_GPR64 & Rd_GPR64xsp
+{
+	# special case of ORR
+	tmp_1:8 = DecodeWMask64;
+	Rd_GPR64xsp = tmp_1;
+}
+
+:orr Rd_GPR64xsp, Rn_GPR64, DecodeWMask64
+is sf=1 & opc=1 & b_2428=0x12 & b_2323=0 & n=1 & ImmS>=b_1619+47 & DecodeWMask64 & aa_Xn=31 & Rn_GPR64 & Rd_GPR64xsp
+{
+	# special case of ORR
+	tmp_1:8 = DecodeWMask64;
+	Rd_GPR64xsp = tmp_1;
+}
+
 :mov Rd_GPR64xsp, DecodeWMask64
-is sf=1 & opc=1 & b_2428=0x12 & b_2223=0 & imm6=0 & DecodeWMask64 & aa_Xn=31 & Rd_GPR64xsp
+is sf=1 & opc=1 & b_2428=0x12 & b_2323=0 & DecodeWMask64 & aa_Xn=31 & Rd_GPR64xsp
 {
 	# special case of ORR
 	tmp_1:8 = DecodeWMask64;
