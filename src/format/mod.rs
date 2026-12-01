@@ -24,6 +24,8 @@
 //!   archives; [`trx`] — Broadcom TRX images; [`dfu`] — USB DFU
 //!   and ST DfuSe files; [`uf2`] — UF2 block files; [`android`] —
 //!   Android boot images; [`fmap`] — Chromium / coreboot flash maps.
+//! * [`cbfs`] — coreboot file systems (files, stages, payloads); [`lz4`]
+//!   — LZ4 block and frame decoding.
 //! * [`tiano`] — EFI 1.1 and Tiano compression (UEFI compression
 //!   sections), matching EDK2's compressors byte for byte.
 //! * [`bzip2`] — bzip2 streams: decoding, and a compressor matching
@@ -42,6 +44,7 @@
 pub mod android;
 pub mod ar;
 pub mod bzip2;
+pub mod cbfs;
 pub mod deflate;
 pub mod dfu;
 pub mod dtb;
@@ -50,6 +53,7 @@ pub mod evm;
 pub mod fmap;
 pub mod gzip;
 pub mod ihex;
+pub mod lz4;
 pub mod lzma;
 pub mod macho;
 pub mod mbn;

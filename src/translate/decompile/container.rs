@@ -43,6 +43,7 @@ use crate::ast::{Field, Item, Module, UdFile, Value};
 use crate::format::text_records::Case;
 
 mod archive;
+mod cbfs;
 mod firmware;
 mod fmap;
 mod uefi;
@@ -80,6 +81,7 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
             .is_some_and(|h| crate::format::tar::is_header(h.try_into().expect("512 bytes")))
         || looks_like_uefi(bytes)
         || crate::format::fmap::find(bytes).is_some()
+        || bytes.starts_with(crate::format::cbfs::MAGIC)
 }
 
 /// A UEFI capsule, firmware volume, or flash image holding one.
@@ -198,6 +200,7 @@ type ParseFn = fn(&[u8], &mut Builder) -> Option<Vec<Field>>;
 const FORMATS: &[(&str, ParseFn)] = &[
     ("uefi_capsule", uefi::capsule),
     ("uefi_fv", uefi::volume),
+    ("cbfs", cbfs::cbfs),
     ("gzip", gzip),
     ("uimage", uimage),
     ("dtb", dtb),

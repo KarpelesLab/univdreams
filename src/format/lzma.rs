@@ -1222,14 +1222,20 @@ struct Encoder<'a> {
 }
 
 impl<'a> Encoder<'a> {
-    fn new(data: &'a [u8], lc: u32, lp: u32, pb: u32, dict_size: u32) -> Box<Self> {
-        let num_fast_bytes = 32;
+    fn new(
+        data: &'a [u8],
+        lc: u32,
+        lp: u32,
+        pb: u32,
+        dict_size: u32,
+        num_fast_bytes: u32,
+    ) -> Box<Self> {
         let mut dist_table_size = 0;
         while dist_table_size < 31 && dict_size > 1 << dist_table_size {
             dist_table_size += 1;
         }
         let mut e = Box::new(Encoder {
-            mf: MatchFinder::new(data, dict_size, num_fast_bytes, 32),
+            mf: MatchFinder::new(data, dict_size, num_fast_bytes, 16 + num_fast_bytes / 2),
             rc: RangeEnc {
                 low: 0,
                 range: u32::MAX,
@@ -2083,6 +2089,15 @@ impl<'a> Encoder<'a> {
 /// inputs below 4 GiB minus the dictionary size.
 #[must_use]
 pub fn encode_alone(data: &[u8], props: &Props) -> Vec<u8> {
+    encode_alone_fb(data, props, 32)
+}
+
+/// [`encode_alone`] with `fb` fast bytes (5 to 273) and the match-finder
+/// cut value the SDK derives from them, `16 + fb / 2`: coreboot's
+/// `cbfstool` runs the encoder at 273.
+#[must_use]
+pub fn encode_alone_fb(data: &[u8], props: &Props, fb: u32) -> Vec<u8> {
+    let fb = fb.clamp(5, MATCH_LEN_MAX);
     let lc = props.lc.min(8);
     let lp = props.lp.min(4);
     let pb = props.pb.min(4);
@@ -2113,7 +2128,14 @@ pub fn encode_alone(data: &[u8], props: &Props) -> Vec<u8> {
     header.extend_from_slice(&hd.to_le_bytes());
     header.extend_from_slice(&(data.len() as u64).to_le_bytes());
 
-    let mut enc = Encoder::new(data, u32::from(lc), u32::from(lp), u32::from(pb), dict_size);
+    let mut enc = Encoder::new(
+        data,
+        u32::from(lc),
+        u32::from(lp),
+        u32::from(pb),
+        dict_size,
+        fb,
+    );
     enc.rc.out = header;
     enc.encode();
     std::mem::take(&mut enc.rc.out)
@@ -2269,6 +2291,25 @@ mod tests {
             decode_alone(&s).map(|(_, d, n)| (d, n)),
             Some((lcg(20_000), s.len()))
         );
+    }
+
+    /// coreboot's cbfstool settings (LZMA SDK 9.x): lc 1, pb 0, 273
+    /// fast bytes, the dictionary the input's size.
+    #[test]
+    fn encodes_like_cbfstool() {
+        for (data, len, hash) in [
+            (lines(), 208, 0xda65_13cc_eb18_2d7b),
+            (lcg(20_000), 3276, 0xc4f4_096a_38d4_5a3d),
+        ] {
+            let props = Props {
+                lc: 1,
+                lp: 0,
+                pb: 0,
+                dict_size: u32::try_from(data.len()).unwrap(),
+            };
+            let s = encode_alone_fb(&data, &props, 273);
+            assert_eq!((s.len(), fnv(&s)), (len, hash));
+        }
     }
 
     #[test]

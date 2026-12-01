@@ -20,6 +20,7 @@ use crate::ast::{Field, Item, Module, UdFile, Value};
 use crate::format::text_records::{Case, eol_from_str};
 
 mod archive;
+mod cbfs;
 mod firmware;
 mod fmap;
 mod uefi;
@@ -75,6 +76,7 @@ pub const FORMATS: &[&str] = &[
     "dfu",
     "uf2",
     "lzma",
+    "cbfs",
 ];
 
 /// Lower `file` with the backend its `@module.format` names.
@@ -113,6 +115,7 @@ pub fn lower_any(file: &UdFile) -> Result<Vec<u8>> {
         "dfu" => firmware::lower_dfu(file),
         "uf2" => firmware::lower_uf2(file),
         "lzma" => firmware::lower_lzma(file),
+        "cbfs" => cbfs::lower_cbfs(file),
         other => Err(ContainerLowerError::UnknownFormat(other.to_string())),
     }
 }

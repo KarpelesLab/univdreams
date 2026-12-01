@@ -531,3 +531,166 @@ fn fmap_areas_name_the_pieces() {
     }
     assert!(!out.contains("size: 0x4000,\n        areas"), "{out}");
 }
+
+/// A CBFS file: header, NUL-padded name, attributes, data, padded to
+/// the next 64-byte boundary with 0xFF.
+fn cbfs_file(name: &str, file_type: u32, attrs: &[u8], data: &[u8]) -> Vec<u8> {
+    use univdreams::format::cbfs;
+    let na = cbfs::name_area(name.as_bytes());
+    let attr_off = if attrs.is_empty() { 0 } else { 24 + na.len() };
+    let off = 24 + na.len() + attrs.len();
+    let mut v = cbfs::MAGIC.to_vec();
+    for w in [data.len(), file_type as usize, attr_off, off] {
+        v.extend(u32::try_from(w).unwrap().to_be_bytes());
+    }
+    v.extend(na);
+    v.extend(attrs);
+    v.extend(data);
+    v.resize(v.len().next_multiple_of(cbfs::ALIGN), 0xFF);
+    v
+}
+
+fn cbfs_attr(tag: u32, body: &[u8]) -> Vec<u8> {
+    let mut v = tag.to_be_bytes().to_vec();
+    v.extend(u32::try_from(body.len() + 8).unwrap().to_be_bytes());
+    v.extend(body);
+    v
+}
+
+/// A CBFS holding a master header, a legacy stage, an attributed raw
+/// file, a newer stage, a payload, an LZ4 file and free space.
+fn cbfs_sample(code: &[u8], text: &[u8]) -> Vec<u8> {
+    use univdreams::format::cbfs::{self, LegacyStage, Segment};
+    let mut master = cbfs::HEADER_MAGIC.to_be_bytes().to_vec();
+    for w in [0x3131_3132u32, 0x2000, 0, 64, 0, 1, 0] {
+        master.extend(w.to_be_bytes());
+    }
+    let mut img = cbfs_file("cbfs master header", cbfs::TYPE_CBFSHEADER, &[], &master);
+    // A legacy stage, LZMA-compressed.
+    let packed = cbfs::lzma_compress(code);
+    let mut stage = LegacyStage {
+        compression: 1,
+        entry: 0x10_0000,
+        load: 0x10_0000,
+        len: u32::try_from(packed.len()).unwrap(),
+        memlen: 0x1000,
+    }
+    .write()
+    .to_vec();
+    stage.extend(&packed);
+    img.extend(cbfs_file(
+        "fallback/romstage",
+        cbfs::TYPE_LEGACY_STAGE,
+        &[],
+        &stage,
+    ));
+    // A raw file with compression and hash attributes.
+    let mut comp = 1u32.to_be_bytes().to_vec();
+    comp.extend(u32::try_from(text.len()).unwrap().to_be_bytes());
+    let mut attrs = cbfs_attr(cbfs::TAG_COMPRESSION, &comp);
+    attrs.extend(cbfs_attr(0x6873_6148, &[2, 0, 0, 0, 0xAB, 0xCD]));
+    img.extend(cbfs_file(
+        "config",
+        0x50,
+        &attrs,
+        &cbfs::lzma_compress(text),
+    ));
+    // A newer stage: stage-header attribute, uncompressed.
+    let mut stgh = 0xFFF0_0000u64.to_be_bytes().to_vec();
+    stgh.extend(0x10u32.to_be_bytes());
+    stgh.extend(0x400u32.to_be_bytes());
+    img.extend(cbfs_file(
+        "fallback/postcar",
+        cbfs::TYPE_STAGE,
+        &cbfs_attr(cbfs::TAG_STAGEHEADER, &stgh),
+        code,
+    ));
+    // A payload: a compressed code segment and the entry.
+    let seg_data = cbfs::lzma_compress(code);
+    let segs = [
+        Segment {
+            seg_type: 0x434F_4445,
+            compression: 1,
+            offset: 56,
+            load_addr: 0x80_0000,
+            len: u32::try_from(seg_data.len()).unwrap(),
+            mem_len: 0x2000,
+        },
+        Segment {
+            seg_type: cbfs::SEGMENT_ENTRY,
+            compression: 0,
+            offset: 0,
+            load_addr: 0x80_0010,
+            len: 0,
+            mem_len: 0,
+        },
+    ];
+    let payload = cbfs::write_self(&segs, &[&seg_data, &[]]);
+    img.extend(cbfs_file(
+        "fallback/payload",
+        cbfs::TYPE_SELF,
+        &[],
+        &payload,
+    ));
+    // An LZ4 frame (one stored block) and free space.
+    let mut lz4 = univdreams::format::lz4::FRAME_MAGIC.to_vec();
+    lz4.extend([0x60, 0x70, 0x73]);
+    lz4.extend(0x8000_0005u32.to_le_bytes());
+    lz4.extend(b"bmp!!");
+    lz4.extend(0u32.to_le_bytes());
+    let mut comp = 2u32.to_be_bytes().to_vec();
+    comp.extend(5u32.to_be_bytes());
+    img.extend(cbfs_file(
+        "logo.bmp",
+        0x50,
+        &cbfs_attr(cbfs::TAG_COMPRESSION, &comp),
+        &lz4,
+    ));
+    img.extend(cbfs_file("", cbfs::TYPE_NULL, &[], &[0xFF; 0x100]));
+    img.resize(0x1000, 0xFF);
+    img
+}
+
+/// coreboot file systems: stages, payload segments and files
+/// compressed as cbfstool does are re-made; an LZ4 stream is kept and
+/// shown decoded; an edited file is compressed afresh.
+#[test]
+fn cbfs_files_stages_and_payloads() {
+    let code: Vec<u8> = b"\x55\x89\xe5\x31\xc0\x5d\xc3".repeat(40);
+    let text = b"coreboot configuration, coreboot configuration\n".repeat(8);
+    let img = cbfs_sample(&code, &text);
+    let ast = round_trip(&img, "cbfs", None);
+    let out = univdreams::ast::emit(&ast);
+    for want in [
+        "name: \"fallback/romstage\"",
+        "codec: \"lzma\"",
+        "codec: \"lz4\"",
+        "stream: \"logo.bmp.stream\"",
+        "load: 0xfff00000",
+        "load_addr: 0x800000",
+        "fill: 0xff",
+        "trailer_fill: 0xff",
+        // Stages and segments are code for the master header's CPU.
+        "arch: \"i386\"",
+    ] {
+        assert!(out.contains(want), "{want} missing:\n{out}");
+    }
+    // Only the LZ4 stream is kept; decompressed sizes are derived.
+    assert_eq!(out.matches("stream: \"").count(), 1, "{out}");
+    assert!(!out.contains("decompressed_size"), "{out}");
+    // Edit the compressed config text: it is compressed afresh.
+    let edited = out.replace(
+        "coreboot configuration, coreboot configuration\\n",
+        "Coreboot configuration, coreboot configuration\\n",
+    );
+    let changed = if edited == out {
+        out.replacen("0x63, 0x6f, 0x72, 0x65", "0x43, 0x6f, 0x72, 0x65", 1)
+    } else {
+        edited
+    };
+    assert_ne!(changed, out);
+    let rebuilt = lower_any(&parse(&changed).unwrap()).unwrap();
+    assert_ne!(rebuilt, img);
+    let again = univdreams::ast::emit(&decompile_container(&rebuilt, None).unwrap());
+    assert_eq!(again.matches("stream: \"").count(), 1, "{again}");
+}
