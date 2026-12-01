@@ -1,12 +1,13 @@
 //! Decompile a parsed [`MachoFile`] into a `.ud` AST.
 //!
-//! v1 scope: byte-faithful skeleton. The emitted AST captures the
-//! Mach-O header + load-command table + interstitial padding in
-//! `@module`, then dumps each non-empty segment's file bytes as a
-//! top-level `@raw(file_offset, [bytes])`. Function lift is
-//! deferred — the section-by-section approach the ELF decompile
-//! grew came after the format crate had round-trip byte parity;
-//! we follow the same staging here.
+//! The emitted AST captures the Mach-O header + load-command table +
+//! interstitial padding in `@module`, then each non-empty segment's
+//! file bytes as top-level `@raw(file_offset, [bytes])` blocks, except
+//! its code sections: those are disassembled (arm64/arm64e and x86-64,
+//! [`super::native`]) into functions of pinned instructions, starting
+//! at symbols, the `LC_MAIN` entry, `LC_FUNCTION_STARTS` and call
+//! targets. Fat (universal) files are a container of these
+//! (`macho_fat`, [`super::container`]).
 //!
 //! `@module.format = "macho"` distinguishes the lower path from
 //! ELF / PE so the same `.ud` file can hold any format and the

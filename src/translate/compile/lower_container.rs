@@ -83,6 +83,7 @@ pub const FORMATS: &[&str] = &[
     "frf",
     "odx",
     "sgo",
+    "macho_fat",
 ];
 
 /// Lower `file` with the backend its `@module.format` names.
@@ -127,6 +128,7 @@ const CONTAINERS: &[&str] = &[
     "frf",
     "odx",
     "sgo",
+    "macho_fat",
 ];
 
 /// [`lower_any`] taking `file`: a container's sections are moved into
@@ -161,6 +163,7 @@ pub fn lower_any_owned(file: UdFile) -> Result<Vec<u8>> {
         "frf" => vw::lower_frf(file),
         "odx" => vw::lower_odx(file),
         "sgo" => vw::lower_sgo(file),
+        "macho_fat" => firmware::lower_macho_fat(file),
         _ => {
             let format = format.to_string();
             lower_leaf(&file, &format)

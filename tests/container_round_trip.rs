@@ -1033,3 +1033,65 @@ fn sgo_blocks_are_parts() {
     }
     assert!(!out.contains("checksum"), "{out}");
 }
+
+/// A fat Mach-O of `slices` (cputype, bytes) at 0x1000-aligned offsets.
+fn fat_macho(slices: &[(u32, &[u8])], is_64: bool) -> Vec<u8> {
+    let magic: u32 = if is_64 { 0xcafe_babf } else { 0xcafe_babe };
+    let mut out = magic.to_be_bytes().to_vec();
+    out.extend(u32::try_from(slices.len()).unwrap().to_be_bytes());
+    let mut at = 0x1000u64;
+    let mut placed = Vec::new();
+    for (cpu, bytes) in slices {
+        out.extend(cpu.to_be_bytes());
+        out.extend(0u32.to_be_bytes());
+        if is_64 {
+            out.extend(at.to_be_bytes());
+            out.extend((bytes.len() as u64).to_be_bytes());
+            out.extend(12u32.to_be_bytes());
+            out.extend(0u32.to_be_bytes());
+        } else {
+            out.extend(u32::try_from(at).unwrap().to_be_bytes());
+            out.extend(u32::try_from(bytes.len()).unwrap().to_be_bytes());
+            out.extend(12u32.to_be_bytes());
+        }
+        placed.push((usize::try_from(at).unwrap(), *bytes));
+        at = (at + bytes.len() as u64).next_multiple_of(0x1000);
+    }
+    for (at, bytes) in placed {
+        out.resize(at, 0);
+        out.extend_from_slice(bytes);
+    }
+    out
+}
+
+/// Each slice of a fat Mach-O is decompiled as the Mach-O it is, its
+/// code as functions; bytes between slices that aren't zero are kept.
+#[test]
+fn fat_macho_slices_are_decompiled_as_macho() {
+    let arm64 = fixture("hello-clang-macho-arm64");
+    let x86_64 = fixture("hello-clang-macho-x86_64");
+    for is_64 in [false, true] {
+        let mut bytes = fat_macho(&[(0x0100_0007, &x86_64), (0x0100_000c, &arm64)], is_64);
+        bytes[0x800] = 0xAA;
+        let ast = round_trip(&bytes, "macho_fat", None);
+        for slice in ["slice_0", "slice_1"] {
+            let fns = section(&ast, slice)
+                .iter()
+                .filter(|i| matches!(i, Item::Function(f) if f.name == "_main"))
+                .count();
+            assert_eq!(fns, 1, "{slice}");
+        }
+        let text = univdreams::ast::emit(&ast);
+        assert!(text.contains("gaps: [0x"), "{text}");
+    }
+}
+
+/// A Java class file starts with the same magic, then a version that
+/// would be far too many slices.
+#[test]
+fn java_class_is_not_a_fat_macho() {
+    let mut class = vec![0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34];
+    class.resize(0x400, 0);
+    assert!(univdreams::format::macho::fat_archs(&class).is_none());
+    assert!(decompile_container(&class, None).is_none());
+}

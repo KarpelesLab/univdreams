@@ -51,6 +51,59 @@ pub(super) fn lzma(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     Some(fields)
 }
 
+/// A fat (universal) Mach-O: each slice a part (`slice_<i>`, in the
+/// header's order) decompiled as the Mach-O it is; the header's
+/// entries apart from their sizes; bytes between slices that aren't
+/// zero as `gap_<offset>` blobs.
+pub(super) fn macho_fat(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
+    use crate::format::macho::{fat_archs, fat_header_len};
+    let (is_64, archs) = fat_archs(bytes)?;
+    let mut fields = Vec::new();
+    if is_64 {
+        fields.push(int("fat64", 1u8));
+    }
+    let mut entries = Vec::new();
+    for (i, a) in archs.iter().enumerate() {
+        let mut e = vec![
+            int("cputype", a.cputype),
+            int("cpusubtype", a.cpusubtype),
+            int("offset", a.offset),
+            int("align", a.align),
+        ];
+        if a.reserved != 0 {
+            e.push(int("reserved", a.reserved));
+        }
+        entries.push(Value::Block(e));
+        let slice = &bytes[a.offset as usize..(a.offset + a.size) as usize];
+        b.part(&format!("slice_{i}"), 0, slice);
+    }
+    fields.push(field("archs", Value::List(entries)));
+    // What lies outside the header and the slices.
+    let mut taken: Vec<(usize, usize)> = archs
+        .iter()
+        .map(|a| (a.offset as usize, (a.offset + a.size) as usize))
+        .collect();
+    taken.push((0, fat_header_len(is_64, archs.len())));
+    taken.push((bytes.len(), bytes.len()));
+    taken.sort_unstable();
+    let mut gaps = Vec::new();
+    let mut gap_fields = Vec::new();
+    for w in taken.windows(2) {
+        let (lo, hi) = (w[0].1, w[1].0);
+        let gap = &bytes[lo..hi];
+        if gap.iter().any(|&x| x != 0) {
+            gaps.push(Value::Int(lo as u64));
+            b.blob(&mut gap_fields, &format!("gap_{lo:x}"), gap);
+        }
+    }
+    if !gaps.is_empty() {
+        fields.push(field("gaps", Value::List(gaps)));
+    }
+    fields.extend(gap_fields);
+    fields.push(int("file_size", bytes.len() as u64));
+    Some(fields)
+}
+
 pub(super) fn trx(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     use crate::format::trx::Trx;
     let t = Trx::parse(bytes)?;

@@ -38,6 +38,57 @@ pub(super) fn lower_lzma(mut file: UdFile) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+pub(super) fn lower_macho_fat(mut file: UdFile) -> Result<Vec<u8>> {
+    use crate::format::macho::{FatArch, encode_fat_header};
+    let parts = lower_parts(&mut file, "macho_fat")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "macho_fat")?;
+    let is_64 = b.opt_int("fat64")?.unwrap_or(0) != 0;
+    let size: usize = b.int_as("file_size")?;
+    let mut out = vec![0u8; size];
+    let mut place = |at: u64, data: &[u8]| -> Result<()> {
+        let lo = usize::try_from(at).map_err(|_| b.error("offset out of range"))?;
+        let hi = lo
+            .checked_add(data.len())
+            .filter(|&hi| hi <= size)
+            .ok_or_else(|| b.error(format!("{} bytes at {at:#x} run past the file", data.len())))?;
+        out[lo..hi].copy_from_slice(data);
+        Ok(())
+    };
+    let mut archs = Vec::new();
+    for (i, v) in b.list("archs")?.iter().enumerate() {
+        let a = b.entry(v)?;
+        let name = format!("slice_{i}");
+        let data = mem
+            .part(&name)
+            .ok_or_else(|| b.error(format!("missing part `{name}`")))?;
+        let offset = a.int("offset")?;
+        place(offset, data)?;
+        archs.push(FatArch {
+            cputype: a.int_as("cputype")?,
+            cpusubtype: a.int_as("cpusubtype")?,
+            offset,
+            size: data.len() as u64,
+            align: a.int_as("align")?,
+            reserved: a
+                .opt_int("reserved")?
+                .map_or(Ok(0), |_| a.int_as("reserved"))?,
+        });
+    }
+    if b.get("gaps").is_some() {
+        for v in b.list("gaps")? {
+            let Value::Int(at) = v else {
+                return Err(b.error("`gaps` holds offsets"));
+            };
+            place(*at, &blob(&b, &mem, &format!("gap_{at:x}"))?)?;
+        }
+    }
+    let header =
+        encode_fat_header(is_64, &archs).ok_or_else(|| b.error("a slice is past 4 GiB"))?;
+    place(0, &header)?;
+    Ok(out)
+}
+
 pub(super) fn lower_trx(mut file: UdFile) -> Result<Vec<u8>> {
     use crate::format::trx::Trx;
     let parts = lower_parts(&mut file, "trx")?;

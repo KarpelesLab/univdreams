@@ -88,6 +88,7 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
         || crate::format::vw::is_frf(bytes)
         || bytes.starts_with(crate::format::vw::SGO_MAGIC)
         || crate::format::vw::is_odx(bytes)
+        || crate::format::macho::fat_archs(bytes).is_some()
 }
 
 /// A UEFI capsule, firmware volume, or flash image holding one.
@@ -232,6 +233,7 @@ type ParseFn = fn(&[u8], &mut Builder) -> Option<Vec<Field>>;
 
 /// Every container format, tried in order.
 const FORMATS: &[(&str, ParseFn)] = &[
+    ("macho_fat", firmware::macho_fat),
     ("uefi_capsule", uefi::capsule),
     ("uefi_fv", uefi::volume),
     ("cbfs", cbfs::cbfs),

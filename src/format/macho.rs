@@ -11,8 +11,8 @@
 //! Contract: for any supported input `bytes`,
 //! `MachoFile::parse(bytes)?.write_to_vec() == bytes`.
 //!
-//! Fat (universal) wrappers and 32-bit Mach-O are out of scope
-//! for v1. Section contents (the bytes inside `__text`, `__data`,
+//! Fat (universal) wrappers are read as their slices
+//! ([`fat_archs`]); 32-bit Mach-O is out of scope. Section contents (the bytes inside `__text`, `__data`,
 //! etc.) are never interpreted here — that belongs to the arch
 //! backends and analysis crates.
 
@@ -1082,6 +1082,113 @@ pub fn is_dylib_cmd(cmd: u32) -> bool {
         cmd,
         LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB | LC_REEXPORT_DYLIB | LC_ID_DYLIB
     )
+}
+
+/// One slice of a fat (universal) Mach-O, from its `fat_arch` or
+/// `fat_arch_64` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FatArch {
+    pub cputype: u32,
+    pub cpusubtype: u32,
+    pub offset: u64,
+    pub size: u64,
+    pub align: u32,
+    /// `fat_arch_64` only.
+    pub reserved: u32,
+}
+
+/// The most slices a fat header is taken to have: a Java class file
+/// starts with the same `0xcafebabe`, then a version that reads as 45
+/// or more.
+const MAX_FAT_ARCHS: u32 = 32;
+
+/// The length of a fat header with `n` entries.
+#[must_use]
+pub fn fat_header_len(is_64: bool, n: usize) -> usize {
+    8 + n * if is_64 { 32 } else { 20 }
+}
+
+/// The slices of a fat Mach-O, and whether its entries are 64-bit:
+/// `None` unless `bytes` start with a fat header whose slices lie in
+/// the file, after the header and without overlapping one another.
+#[must_use]
+pub fn fat_archs(bytes: &[u8]) -> Option<(bool, Vec<FatArch>)> {
+    let be32 = |at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    };
+    let be64 = |at: usize| -> Option<u64> {
+        Some(u64::from_be_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
+    };
+    let is_64 = match be32(0)? {
+        FAT_MAGIC => false,
+        FAT_MAGIC_64 => true,
+        _ => return None,
+    };
+    let n = be32(4)?;
+    if n == 0 || n > MAX_FAT_ARCHS {
+        return None;
+    }
+    let mut archs = Vec::with_capacity(n as usize);
+    for i in 0..n as usize {
+        let at = fat_header_len(is_64, i);
+        archs.push(if is_64 {
+            FatArch {
+                cputype: be32(at)?,
+                cpusubtype: be32(at + 4)?,
+                offset: be64(at + 8)?,
+                size: be64(at + 16)?,
+                align: be32(at + 24)?,
+                reserved: be32(at + 28)?,
+            }
+        } else {
+            FatArch {
+                cputype: be32(at)?,
+                cpusubtype: be32(at + 4)?,
+                offset: u64::from(be32(at + 8)?),
+                size: u64::from(be32(at + 12)?),
+                align: be32(at + 16)?,
+                reserved: 0,
+            }
+        });
+    }
+    let mut ranges: Vec<(u64, u64)> = archs
+        .iter()
+        .map(|a| Some((a.offset, a.offset.checked_add(a.size)?)))
+        .collect::<Option<_>>()?;
+    ranges.sort_unstable();
+    let mut end = fat_header_len(is_64, archs.len()) as u64;
+    for (lo, hi) in ranges {
+        if lo < end || hi > bytes.len() as u64 {
+            return None;
+        }
+        end = hi;
+    }
+    Some((is_64, archs))
+}
+
+/// The fat header for `archs`: `None` if a 32-bit entry can't hold an
+/// offset or size.
+#[must_use]
+pub fn encode_fat_header(is_64: bool, archs: &[FatArch]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(fat_header_len(is_64, archs.len()));
+    let magic = if is_64 { FAT_MAGIC_64 } else { FAT_MAGIC };
+    out.extend_from_slice(&magic.to_be_bytes());
+    out.extend_from_slice(&u32::try_from(archs.len()).ok()?.to_be_bytes());
+    for a in archs {
+        out.extend_from_slice(&a.cputype.to_be_bytes());
+        out.extend_from_slice(&a.cpusubtype.to_be_bytes());
+        if is_64 {
+            out.extend_from_slice(&a.offset.to_be_bytes());
+            out.extend_from_slice(&a.size.to_be_bytes());
+            out.extend_from_slice(&a.align.to_be_bytes());
+            out.extend_from_slice(&a.reserved.to_be_bytes());
+        } else {
+            out.extend_from_slice(&u32::try_from(a.offset).ok()?.to_be_bytes());
+            out.extend_from_slice(&u32::try_from(a.size).ok()?.to_be_bytes());
+            out.extend_from_slice(&a.align.to_be_bytes());
+        }
+    }
+    Some(out)
 }
 
 // ---------- internal helpers ----------
