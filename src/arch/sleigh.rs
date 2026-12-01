@@ -233,6 +233,14 @@ impl Language {
         usize::from(self.sleigh.alignment).max(1)
     }
 
+    /// Whether instructions are grouped in packets (Hexagon): words
+    /// decode in the context of the ones before them in their packet,
+    /// and [`Disassembler::ends_packet`] says where a packet ends.
+    #[must_use]
+    pub fn has_packets(&self) -> bool {
+        self.def.processor == "Hexagon"
+    }
+
     /// A disassembler starting from the language's initial context.
     #[must_use]
     pub fn disassembler(&self) -> Disassembler<'_> {
@@ -270,6 +278,20 @@ impl Disassembler<'_> {
         };
         field.field.set(&mut self.runtime.context, value);
         true
+    }
+
+    /// Back to the language's initial context: the start of a packet,
+    /// with no constant extender pending.
+    pub fn reset(&mut self) {
+        self.runtime.context = self.lang.initial_ctx;
+    }
+
+    /// For a language with packets, whether the word at the start of
+    /// `bytes` ends its packet: Hexagon's parse bits (15:14) are `11`,
+    /// or `00` for a duplex, which is always last.
+    #[must_use]
+    pub fn ends_packet(&self, bytes: &[u8]) -> bool {
+        bytes.get(1).is_none_or(|&b| matches!(b >> 6, 0b00 | 0b11))
     }
 
     /// The instruction at the start of `bytes`, loaded at `addr`: its

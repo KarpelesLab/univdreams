@@ -146,22 +146,22 @@ Rdd0812: rdd0812	is rdd0812 & rdd0812_ & SetNRegRd0812 { # facilitates Nreg use 
  <<COMMIT>>
   	rdd0812 = rdd0812_;
 }
-Rx5H: rx5H	is rx5H & rx5H_	{ # TODO: Do we need to set nreg ? 
+Rx5H: rx5H	is rx5H & rx5H_ & SetNRegRx5	{ # univdreams: sets nreg
 	export rx5H_;
  <<COMMIT>>
   	rx5H = rx5H_;
 } 
-Rx5L: rx5L	is rx5L & rx5L_	{ # TODO: Do we need to set nreg ?
+Rx5L: rx5L	is rx5L & rx5L_ & SetNRegRx5	{ # univdreams: sets nreg
 	export rx5L_; 
  <<COMMIT>>
   	rx5L = rx5L_;
 }
-Rd0811: rd0811	is rd0811 & rd0811_	{ # TODO: Do we need to set nreg ? 
+Rd0811: rd0811	is rd0811 & rd0811_ & SetNRegRd0811	{ # univdreams: sets nreg
 	export rd0811_; 
  <<COMMIT>>
   	rd0811 = rd0811_;
 }
-Rd1619: rd1619	is rd1619 & rd1619_	{ # TODO: Do we need to set nreg ? 
+Rd1619: rd1619	is rd1619 & rd1619_ & SetNRegRd1619	{ # univdreams: sets nreg
 	export rd1619_; 
  <<COMMIT>>
   	rd1619 = rd1619_;
@@ -7870,7 +7870,7 @@ define pcodeop maskGenerate;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  1  1  1  0  0  0  i  i  i  i  i  P  P  1  1  1  t  t  i  1  -  -  d  d  d  d  d  
 
-:memb^PuCond0910_N12_S11 rd5,LdMemAbsU6xC9b EndPacket	is iclass=9 & op2127=0x78 & op13=1 & op7=1 & rd5 & LdMemAbsU6xC9b & PuCond0910_N12_S11 & $(END_PACKET) {
+:memb^PuCond0910_N12_S11 rd5,LdMemAbsU6xC9b EndPacket	is iclass=9 & op2127=0x78 & op13=1 & op7=1 & rd5 & SetNRegRd5 & LdMemAbsU6xC9b & PuCond0910_N12_S11 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond0910_N12_S11;
 	build EndPacket;
@@ -7906,7 +7906,7 @@ define pcodeop maskGenerate;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  1  0  0  0  1  1  1  0  0  0  s  s  s  s  s  P  P  0  t  t  i  i  i  i  i  i  d  d  d  d  d  
 
-:memb^PuCond1112_N25_S26 rd5,LdMemRsRelxC4b EndPacket	is iclass=4 & op27=0 & op2124=8 & op13=0 & rd5 & LdMemRsRelxC4b & PuCond1112_N25_S26 & $(END_PACKET) {
+:memb^PuCond1112_N25_S26 rd5,LdMemRsRelxC4b EndPacket	is iclass=4 & op27=0 & op2124=8 & op13=0 & rd5 & SetNRegRd5 & LdMemRsRelxC4b & PuCond1112_N25_S26 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond1112_N25_S26;
     build EndPacket;
@@ -7942,7 +7942,7 @@ define pcodeop maskGenerate;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  1  1  0  0  0  z  z  z  z  z  P  P  1  1  1  t  t  i  i  i  i  d  d  d  d  d  
 
-:memb^PuCond0910_N12_S11 rd5,LdMemAIS4C9b0 EndPacket		is iclass=9 & op2127=0x58 & op13=1 & rd5 & LdMemAIS4C9b0 & rs5 & PuCond0910_N12_S11 & $(END_PACKET) [ cond=1; ] {
+:memb^PuCond0910_N12_S11 rd5,LdMemAIS4C9b0 EndPacket		is iclass=9 & op2127=0x58 & op13=1 & rd5 & SetNRegRd5 & LdMemAIS4C9b0 & rs5 & PuCond0910_N12_S11 & $(END_PACKET) [ cond=1; ] {
 	tmp:4 = 0;
 	build PuCond0910_N12_S11;
     build EndPacket;
@@ -7979,7 +7979,7 @@ define pcodeop maskGenerate;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  1  1  0  0  1  1  0  0  0  s  s  s  s  s  P  P  n  t  t  t  t  t  n  v  v  d  d  d  d  d  
 
-:memb^PuCond0506_N25_S24 rd5,MemRsRelShiftC3b EndPacket	is iclass=3 & op2627=0 & op2123=0 & rd5_ & rd5 & MemRsRelShiftC3b & PuCond0506_N25_S24 & $(END_PACKET) {
+:memb^PuCond0506_N25_S24 rd5,MemRsRelShiftC3b EndPacket	is iclass=3 & op2627=0 & op2123=0 & rd5_ & rd5 & SetNRegRd5 & MemRsRelShiftC3b & PuCond0506_N25_S24 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond0506_N25_S24;
 	build EndPacket;
@@ -9556,7 +9556,7 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  1  1  1  0  1  0  i  i  i  i  i  P  P  1  1  1  t  t  i  1  -  -  d  d  d  d  d  
 
-:memh^PuCond0910_N12_S11 rd5,LdMemAbsU6xC9h EndPacket	is iclass=9 & op2127=0x7a & op13=1 & op7=1 & rd5 & LdMemAbsU6xC9h & PuCond0910_N12_S11 & $(END_PACKET) {
+:memh^PuCond0910_N12_S11 rd5,LdMemAbsU6xC9h EndPacket	is iclass=9 & op2127=0x7a & op13=1 & op7=1 & rd5 & SetNRegRd5 & LdMemAbsU6xC9h & PuCond0910_N12_S11 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond0910_N12_S11;
 	build EndPacket;
@@ -9592,7 +9592,7 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  1  0  0  0  1  1  1  0  1  0  s  s  s  s  s  P  P  0  t  t  i  i  i  i  i  i  d  d  d  d  d  
 
-:memh^PuCond1112_N25_S26 rd5,LdMemRsRelxC4h EndPacket	is iclass=4 & op27=0 & op2224=5 & op21=0 & op13=0 & rd5 & LdMemRsRelxC4h & PuCond1112_N25_S26 & $(END_PACKET) {
+:memh^PuCond1112_N25_S26 rd5,LdMemRsRelxC4h EndPacket	is iclass=4 & op27=0 & op2224=5 & op21=0 & op13=0 & rd5 & SetNRegRd5 & LdMemRsRelxC4h & PuCond1112_N25_S26 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond1112_N25_S26;
 	build EndPacket;
@@ -9628,7 +9628,7 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  1  1  0  1  0  z  z  z  z  z  P  P  1  1  1  t  t  i  i  i  i  d  d  d  d  d  
 
-:memh^PuCond0910_N12_S11 rd5,LdMemAIS4C9h EndPacket		is iclass=9 & op2127=0x5a & op13=1 & rd5 & LdMemAIS4C9h & PuCond0910_N12_S11 & $(END_PACKET) [ cond=1; ] {
+:memh^PuCond0910_N12_S11 rd5,LdMemAIS4C9h EndPacket		is iclass=9 & op2127=0x5a & op13=1 & rd5 & SetNRegRd5 & LdMemAIS4C9h & PuCond0910_N12_S11 & $(END_PACKET) [ cond=1; ] {
 	tmp:4 = 0;
 	build PuCond0910_N12_S11;
 	build EndPacket;
@@ -9665,7 +9665,7 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  1  1  0  0  1  1  0  1  0  s  s  s  s  s  P  P  n  t  t  t  t  t  n  v  v  d  d  d  d  d  
 
-:memh^PuCond0506_N25_S24 rd5,MemRsRelShiftC3h EndPacket	is iclass=3 & op2627=0 & op2123=2 & rd5 & MemRsRelShiftC3h & PuCond0506_N25_S24 & $(END_PACKET) {
+:memh^PuCond0506_N25_S24 rd5,MemRsRelShiftC3h EndPacket	is iclass=3 & op2627=0 & op2123=2 & rd5 & SetNRegRd5 & MemRsRelShiftC3h & PuCond0506_N25_S24 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond0506_N25_S24;
 	build EndPacket;
@@ -10235,7 +10235,7 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  1  1  1  0  0  1  i  i  i  i  i  P  P  1  1  1  t  t  i  1  -  -  d  d  d  d  d  
 
-:memub^PuCond0910_N12_S11 rd5,LdMemAbsU6xC9b EndPacket	is iclass=9 & op2127=0x79 & op13=1 & op7=1 & rd5 & LdMemAbsU6xC9b & PuCond0910_N12_S11 & $(END_PACKET) {
+:memub^PuCond0910_N12_S11 rd5,LdMemAbsU6xC9b EndPacket	is iclass=9 & op2127=0x79 & op13=1 & op7=1 & rd5 & SetNRegRd5 & LdMemAbsU6xC9b & PuCond0910_N12_S11 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond0910_N12_S11;
 	build EndPacket;
@@ -10271,7 +10271,7 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  1  0  0  0  1  1  1  0  0  1  s  s  s  s  s  P  P  0  t  t  i  i  i  i  i  i  d  d  d  d  d  
 
-:memub^PuCond1112_N25_S26 rd5,LdMemRsRelxC4b EndPacket	is iclass=4 & op27=0 & op2224=4 & op21=1 & op13=0 & rd5 & LdMemRsRelxC4b & PuCond1112_N25_S26 & $(END_PACKET) {
+:memub^PuCond1112_N25_S26 rd5,LdMemRsRelxC4b EndPacket	is iclass=4 & op27=0 & op2224=4 & op21=1 & op13=0 & rd5 & SetNRegRd5 & LdMemRsRelxC4b & PuCond1112_N25_S26 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond1112_N25_S26;
 	build EndPacket;
@@ -10307,7 +10307,7 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  1  1  0  0  1  z  z  z  z  z  P  P  1  1  1  t  t  i  i  i  i  d  d  d  d  d  
 
-:memub^PuCond0910_N12_S11 rd5,LdMemAIS4C9b0 EndPacket		is iclass=9 & op2127=0x59 & op13=1 & rd5 & LdMemAIS4C9b0 & PuCond0910_N12_S11 & $(END_PACKET) [ cond=1; ] {
+:memub^PuCond0910_N12_S11 rd5,LdMemAIS4C9b0 EndPacket		is iclass=9 & op2127=0x59 & op13=1 & rd5 & SetNRegRd5 & LdMemAIS4C9b0 & PuCond0910_N12_S11 & $(END_PACKET) [ cond=1; ] {
 	tmp:4 = 0;
 	build PuCond0910_N12_S11;
 	build EndPacket;
@@ -10344,7 +10344,7 @@ define pcodeop waitSameDomain;
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  1  1  0  0  1  1  0  0  1  s  s  s  s  s  P  P  n  t  t  t  t  t  n  v  v  d  d  d  d  d  
 
-:memub^PuCond0506_N25_S24 rd5,MemRsRelShiftC3b EndPacket	is iclass=3 & op2627=0 & op2123=1 & rd5 & MemRsRelShiftC3b & PuCond0506_N25_S24 & $(END_PACKET) {
+:memub^PuCond0506_N25_S24 rd5,MemRsRelShiftC3b EndPacket	is iclass=3 & op2627=0 & op2123=1 & rd5 & SetNRegRd5 & MemRsRelShiftC3b & PuCond0506_N25_S24 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond0506_N25_S24;
 	build EndPacket;
@@ -10639,7 +10639,7 @@ macro unpack32to64(src4, dest8) {
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  1  1  1  0  1  1  i  i  i  i  i  P  P  1  1  1  t  t  i  1  -  -  d  d  d  d  d  
 
-:memuh^PuCond0910_N12_S11 rd5,LdMemU6xC9h EndPacket	is iclass=9 & op2127=0x7b & op13=1 & op7=1 & rd5 & LdMemU6xC9h & PuCond0910_N12_S11 & $(END_PACKET) {
+:memuh^PuCond0910_N12_S11 rd5,LdMemU6xC9h EndPacket	is iclass=9 & op2127=0x7b & op13=1 & op7=1 & rd5 & SetNRegRd5 & LdMemU6xC9h & PuCond0910_N12_S11 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond0910_N12_S11;
 	build EndPacket;
@@ -10675,7 +10675,7 @@ macro unpack32to64(src4, dest8) {
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  1  0  0  0  1  1  1  0  1  1  s  s  s  s  s  P  P  0  t  t  i  i  i  i  i  i  d  d  d  d  d  
 
-:memuh^PuCond1112_N25_S26 rd5,LdMemRsRelxC4h EndPacket	is iclass=4 & op27=0 & op2224=5 & op21=1 & op13=0 & rd5 & LdMemRsRelxC4h & PuCond1112_N25_S26 & $(END_PACKET) {
+:memuh^PuCond1112_N25_S26 rd5,LdMemRsRelxC4h EndPacket	is iclass=4 & op27=0 & op2224=5 & op21=1 & op13=0 & rd5 & SetNRegRd5 & LdMemRsRelxC4h & PuCond1112_N25_S26 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond1112_N25_S26;
 	build EndPacket;
@@ -10711,7 +10711,7 @@ macro unpack32to64(src4, dest8) {
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  1  1  0  1  1  z  z  z  z  z  P  P  1  1  1  t  t  i  i  i  i  d  d  d  d  d  
 
-:memuh^PuCond0910_N12_S11 rd5,LdMemAIS4C9h EndPacket	is iclass=9 & op2127=0x5b & op13=1 & rd5 & LdMemAIS4C9h & PuCond0910_N12_S11 & $(END_PACKET) [ cond=1; ] {
+:memuh^PuCond0910_N12_S11 rd5,LdMemAIS4C9h EndPacket	is iclass=9 & op2127=0x5b & op13=1 & rd5 & SetNRegRd5 & LdMemAIS4C9h & PuCond0910_N12_S11 & $(END_PACKET) [ cond=1; ] {
 	tmp:4 = 0;
 	build PuCond0910_N12_S11;
 	build EndPacket;
@@ -10748,7 +10748,7 @@ macro unpack32to64(src4, dest8) {
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  1  1  0  0  1  1  0  1  1  s  s  s  s  s  P  P  n  t  t  t  t  t  n  v  v  d  d  d  d  d  
 
-:memuh^PuCond0506_N25_S24 rd5,MemRsRelShiftC3h EndPacket	is iclass=3 & op2627=0 & op2123=3 & rd5 & MemRsRelShiftC3h & PuCond0506_N25_S24 & $(END_PACKET) {
+:memuh^PuCond0506_N25_S24 rd5,MemRsRelShiftC3h EndPacket	is iclass=3 & op2627=0 & op2123=3 & rd5 & SetNRegRd5 & MemRsRelShiftC3h & PuCond0506_N25_S24 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond0506_N25_S24;
 	build EndPacket;
@@ -11203,7 +11203,7 @@ macro unpack32to64(src4, dest8) {
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  1  1  1  1  0  0  i  i  i  i  i  P  P  1  1  1  t  t  i  1  -  -  d  d  d  d  d  
 
-:memw^PuCond0910_N12_S11 rd5,LdMemAbsU6xC9w EndPacket	is iclass=9 & op2127=0x7c & op13=1 & op7=1 & rd5 & LdMemAbsU6xC9w & PuCond0910_N12_S11 & $(END_PACKET) {
+:memw^PuCond0910_N12_S11 rd5,LdMemAbsU6xC9w EndPacket	is iclass=9 & op2127=0x7c & op13=1 & op7=1 & rd5 & SetNRegRd5 & LdMemAbsU6xC9w & PuCond0910_N12_S11 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond0910_N12_S11;
 	build EndPacket;
@@ -11239,7 +11239,7 @@ macro unpack32to64(src4, dest8) {
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  1  0  0  0  1  1  1  1  0  0  s  s  s  s  s  P  P  0  t  t  i  i  i  i  i  i  d  d  d  d  d  
 
-:memw^PuCond1112_N25_S26 rd5,LdMemRsRelxC4w EndPacket	is iclass=4 & op27=0 & op2224=6 & op21=0 & op13=0 & rd5 & LdMemRsRelxC4w & PuCond1112_N25_S26 & $(END_PACKET) {
+:memw^PuCond1112_N25_S26 rd5,LdMemRsRelxC4w EndPacket	is iclass=4 & op27=0 & op2224=6 & op21=0 & op13=0 & rd5 & SetNRegRd5 & LdMemRsRelxC4w & PuCond1112_N25_S26 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond1112_N25_S26;
 	build EndPacket;
@@ -11275,7 +11275,7 @@ macro unpack32to64(src4, dest8) {
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    1  0  0  1  1  0  1  1  1  0  0  z  z  z  z  z  P  P  1  1  1  t  t  i  i  i  i  d  d  d  d  d  
 
-:memw^PuCond0910_N12_S11 rd5,LdMemAIS4C9w EndPacket		is iclass=9 & op2127=0x5c & op13=1 & rd5 & LdMemAIS4C9w & PuCond0910_N12_S11 & $(END_PACKET) [ cond=1; ] {
+:memw^PuCond0910_N12_S11 rd5,LdMemAIS4C9w EndPacket		is iclass=9 & op2127=0x5c & op13=1 & rd5 & SetNRegRd5 & LdMemAIS4C9w & PuCond0910_N12_S11 & $(END_PACKET) [ cond=1; ] {
 	tmp:4 = 0;
 	build PuCond0910_N12_S11;
 	build EndPacket;
@@ -11312,7 +11312,7 @@ macro unpack32to64(src4, dest8) {
 #  |31|30|29|28|27|26|25|24|23|22|21|20|19|18|17|16|15|14|13|12|11|10|09|08|07|06|05|04|03|02|01|00|
 #    0  0  1  1  0  0  1  1  1  0  0  s  s  s  s  s  P  P  n  t  t  t  t  t  n  v  v  d  d  d  d  d  
 
-:memw^PuCond0506_N25_S24 rd5,MemRsRelShiftC3w EndPacket	is iclass=3 & op2627=0 & op2123=4 & rd5 & MemRsRelShiftC3w & PuCond0506_N25_S24 & $(END_PACKET) {
+:memw^PuCond0506_N25_S24 rd5,MemRsRelShiftC3w EndPacket	is iclass=3 & op2627=0 & op2123=4 & rd5 & SetNRegRd5 & MemRsRelShiftC3w & PuCond0506_N25_S24 & $(END_PACKET) {
 	tmp:4 = 0;
 	build PuCond0506_N25_S24;
 	build EndPacket;

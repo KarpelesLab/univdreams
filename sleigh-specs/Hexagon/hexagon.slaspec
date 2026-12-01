@@ -882,6 +882,24 @@ SetNRegRd0812: is packetOffset=2 & rd0812_  		[ nreg2=rd0812_; ] { }
 SetNRegRd0812: is packetOffset=2 & xreg=1 & rd0812_ [ nreg1=rd0812_; ] { }
 SetNRegRd0812: is packetOffset=3 { } # no need to retain new value register for last instruction
 
+# univdreams: the 4-bit Rd16 fields of compound "Rd16 = ... ; jump"
+# instructions (R0-R7, R16-R23), so a later Ns8 store names them. The
+# conditional loads (memX^PuCond rd5,...), Rx5H and Rx5L also set nreg
+# now; Ghidra's spec left them out.
+SetNRegRd1619: is packetOffset=0 & rd1619 			[ nreg0=rd1619+((rd1619>>3)<<3); ] { }
+SetNRegRd1619: is packetOffset=1 & rd1619			[ nreg1=rd1619+((rd1619>>3)<<3); ] { }
+SetNRegRd1619: is packetOffset=1 & xreg=1 & rd1619 	[ nreg0=rd1619+((rd1619>>3)<<3); ] { }
+SetNRegRd1619: is packetOffset=2 & rd1619  			[ nreg2=rd1619+((rd1619>>3)<<3); ] { }
+SetNRegRd1619: is packetOffset=2 & xreg=1 & rd1619 	[ nreg1=rd1619+((rd1619>>3)<<3); ] { }
+SetNRegRd1619: is packetOffset=3 { }
+
+SetNRegRd0811: is packetOffset=0 & rd0811 			[ nreg0=rd0811+((rd0811>>3)<<3); ] { }
+SetNRegRd0811: is packetOffset=1 & rd0811			[ nreg1=rd0811+((rd0811>>3)<<3); ] { }
+SetNRegRd0811: is packetOffset=1 & xreg=1 & rd0811 	[ nreg0=rd0811+((rd0811>>3)<<3); ] { }
+SetNRegRd0811: is packetOffset=2 & rd0811  			[ nreg2=rd0811+((rd0811>>3)<<3); ] { }
+SetNRegRd0811: is packetOffset=2 & xreg=1 & rd0811 	[ nreg1=rd0811+((rd0811>>3)<<3); ] { }
+SetNRegRd0811: is packetOffset=3 { }
+
 # TODO: If needed, add SetNReg for:  Re32 Rx32 Rd16 Re16 Rx16 Ry16 Rd8
 
 # Compute new value store index context 'nregr' based upon 'nregSlot' and appropriate 'nreg#' context.

@@ -4,6 +4,7 @@
 //! Every instruction becomes `@asm("text", [bytes])` with its bytes
 //! pinned, so the source compiles back byte for byte whatever the text
 //! says; bytes that don't decode become `@asm(".byte 0xNN", [0xNN])`.
+//! A Hexagon packet is one `@asm("{ a ; b }", [bytes])`.
 //! Code is split into `code_<addr>` blocks of at most 512
 //! instructions, since nothing yet says where functions start.
 
@@ -202,6 +203,9 @@ fn disassemble(
     // are skipped up to the next multiple of it (and of the spec's
     // alignment), so fixed-width code (ARM, MIPS) stays in step.
     let mut shortest = usize::MAX;
+    // Hexagon: the instructions of the packet read so far.
+    let packets = lang.has_packets();
+    let mut packet: Vec<(String, Vec<u8>)> = Vec::new();
     while off < bytes.len() {
         let at = addr + off as u64;
         while let Some(&(_, mode)) = modes.get(next_mode).filter(|&&(from, _)| from <= at) {
@@ -218,11 +222,12 @@ fn disassemble(
         let end = modes.get(next_mode).map_or(bytes.len(), |&(from, _)| {
             usize::try_from(from - addr).map_or(bytes.len(), |o| o.min(bytes.len()))
         });
-        if body.len() >= BLOCK {
+        if body.len() >= BLOCK && packet.is_empty() {
             items.push(block(start, std::mem::take(&mut body)));
             start = at;
         }
         if data {
+            flush_partial(&mut packet, &mut body);
             let chunk = &bytes[off..end.min(off + 4)];
             let text: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
             body.push(Stmt::asm(
@@ -233,10 +238,24 @@ fn disassemble(
             continue;
         }
         if let Some((len, text)) = d.decode(&bytes[off..end], at) {
-            body.push(Stmt::asm(text, bytes[off..off + len].to_vec()));
+            let insn = &bytes[off..off + len];
+            if packets {
+                packet.push((text, insn.to_vec()));
+                if d.ends_packet(insn) {
+                    body.push(packet_stmt(std::mem::take(&mut packet)));
+                }
+            } else {
+                body.push(Stmt::asm(text, insn.to_vec()));
+            }
             off += len;
             shortest = shortest.min(len);
         } else {
+            // A packet cut short: its words on their own, and the next
+            // word starts a packet.
+            if packets {
+                flush_partial(&mut packet, &mut body);
+                d.reset();
+            }
             let step =
                 lang.alignment()
                     .max(if shortest == usize::MAX { 1 } else { shortest }) as u64;
@@ -251,10 +270,35 @@ fn disassemble(
             off += skip;
         }
     }
+    flush_partial(&mut packet, &mut body);
     if !body.is_empty() {
         items.push(block(start, body));
     }
     items
+}
+
+/// A whole packet (Hexagon) as one statement, `{ a ; b }`, its words'
+/// bytes pinned together.
+#[cfg(feature = "sleigh")]
+fn packet_stmt(packet: Vec<(String, Vec<u8>)>) -> Stmt {
+    let mut text = String::from("{ ");
+    let mut bytes = Vec::with_capacity(packet.len() * 4);
+    for (i, (t, b)) in packet.into_iter().enumerate() {
+        if i > 0 {
+            text.push_str(" ; ");
+        }
+        text.push_str(&t);
+        bytes.extend_from_slice(&b);
+    }
+    text.push_str(" }");
+    Stmt::asm(text, bytes)
+}
+
+/// The words of a packet that doesn't end where it should, each on its
+/// own.
+#[cfg(feature = "sleigh")]
+fn flush_partial(packet: &mut Vec<(String, Vec<u8>)>, body: &mut Vec<Stmt>) {
+    body.extend(packet.drain(..).map(|(t, b)| Stmt::asm(t, b)));
 }
 
 #[cfg(feature = "sleigh")]
@@ -312,5 +356,67 @@ mod tests {
             crate::translate::compile::lower_function_bytes(f, &crate::arch::opaque::OpaqueCodec)
                 .unwrap();
         assert_eq!(lowered, bytes);
+    }
+
+    /// The `@asm` texts of `bytes` disassembled with `language` at
+    /// `addr`, after checking they compile back to `bytes`.
+    #[cfg(feature = "sleigh")]
+    fn asm_texts(language: &str, addr: u64, bytes: &[u8]) -> Vec<String> {
+        let items = code_items(language, addr, bytes).unwrap();
+        let file = crate::ast::UdFile {
+            module: crate::ast::Module { fields: vec![] },
+            items,
+        };
+        let text = crate::ast::emit(&file);
+        let parsed = crate::translate::compile::parse(&text).unwrap();
+        let crate::ast::Item::Function(f) = &parsed.items[0] else {
+            panic!("{text}");
+        };
+        let lowered =
+            crate::translate::compile::lower_function_bytes(f, &crate::arch::opaque::OpaqueCodec)
+                .unwrap();
+        assert_eq!(lowered, bytes);
+        f.body
+            .iter()
+            .map(|s| match s {
+                Stmt::Asm { text, .. } => text.clone(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "sleigh")]
+    #[test]
+    fn hexagon_packets_group_and_carry_context() {
+        // From a Hexagon PLT stub and libc (checked against
+        // llvm-objdump): packets end on parse bits 11; the constant
+        // extender widens the next word's immediate; `.new` stores name
+        // the register an earlier slot of the packet wrote.
+        let bytes = [
+            // { immext(#0x1a80) ; r28 = add(pc,##0x1a80) }
+            0x6a, 0x40, 0x00, 0x00, 0x1c, 0xc0, 0x49, 0x6a, //
+            // { r2 = #0x0 ; jump 0x706c0 ; memw(r29+#0x8) = r2.new }
+            0x24, 0x40, 0x02, 0x16, 0x02, 0xd2, 0xbd, 0xa1, //
+            // { immext ; r0 = r2 ; jump ; if (p0) r3 = memw(r29+#0x10) ;
+            //   if (p0) memw(r16+#0x0) = r3.new }
+            0x23, 0x77, 0xff, 0x0f, 0x10, 0x40, 0x02, 0x17, 0x83, 0x40, 0x9d, 0x41, 0x00, 0xd2,
+            0xb0, 0x40, //
+            // { jumpr r28 }
+            0x00, 0xc0, 0x9c, 0x52, //
+            // half a packet, then the end of the code
+            0x0e, 0x42, 0x0e, 0x8c,
+        ];
+        let texts = asm_texts("Hexagon:LE:32:default", 0x7_0670, &bytes);
+        assert_eq!(
+            texts,
+            [
+                "{ immext #0x1a80 ; add R28,PC,##0x1a80 }",
+                "{ assign R2,#0x0 ; jump 0x706c0 ; memw (SP+#0x8),R2.new }",
+                "{ immext #0xfffdc8c0 ; assign R0,R2 ; jump 0x4cf48 ; \
+                 memw.if(P0) R3,(SP+#0x10) ; memw.if(P0) (R16),R3.new }",
+                "{ jumpr R28 }",
+                "asr R14,R14,#0x2",
+            ]
+        );
     }
 }
