@@ -95,6 +95,27 @@ fn headerless_code_of_univdreams_specs() {
 }
 
 #[test]
+fn headerless_code_of_a_detected_cpu() {
+    // Each fixture is the `.text` of `testdata/cpu-detect/fw.c` built
+    // for the CPU it's named after; the guess disassembles it, and the
+    // listing compiles back.
+    for arch in ["thumb", "arm", "aarch64", "mipsel", "ppc", "x86", "hexagon"] {
+        let bytes = fixture(&format!("cpu-detect/{arch}.bin"));
+        let guess = univdreams::analysis::cpu_detect::detect_cpu(&bytes)
+            .unwrap_or_else(|| panic!("{arch}: no guess"));
+        assert_eq!(guess.cpu.arch, arch);
+        let text = decompile_raw_opaque_to_text(&bytes, guess.cpu.arch, 0x1000);
+        assert!(text.contains(&format!("arch: \"{arch}\"")), "{text}");
+        // No SLEIGH spec here for x86 or AArch64: labelled bytes.
+        if cfg!(feature = "sleigh") && !matches!(arch, "x86" | "aarch64") {
+            assert!(text.contains("@asm("), "{arch}: not disassembled");
+        }
+        let ast = parse(&text).unwrap_or_else(|e| panic!("{arch}: parse: {e}"));
+        assert_eq!(lower_to_raw(&ast).expect("lower"), bytes, "{arch}");
+    }
+}
+
+#[test]
 fn elf_without_section_headers() {
     // An ELF32 relabelled as ARM, its section header table dropped
     // (e_shoff, e_shnum, e_shstrndx zeroed): the executable segment's

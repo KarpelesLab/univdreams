@@ -22,6 +22,7 @@
 
 pub mod bpf_relocs;
 pub mod call_sites;
+pub mod cpu_detect;
 mod eh_frame;
 mod entry;
 mod function_map;

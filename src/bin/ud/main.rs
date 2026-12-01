@@ -77,8 +77,10 @@ enum Command {
         #[arg(long)]
         listing: bool,
 
-        /// Headerless input: the architecture it holds (`arm`, `hexagon`,
-        /// `6502`, …), instead of guessing. Inputs in a container format
+        /// Headerless input: the architecture it holds (`arm`, `thumb`,
+        /// `hexagon`, `6502`, …), instead of guessing; `auto` (the
+        /// default) guesses from instruction statistics and prints the
+        /// guess, `none` doesn't guess. Inputs in a container format
         /// (ELF, PE, …) ignore it. Architectures without a decoder yet
         /// round-trip as `@raw` bytes.
         #[arg(long)]
@@ -94,6 +96,22 @@ enum Command {
         /// rebuild its bytes is kept as `@raw` instead.
         #[arg(long)]
         no_verify: bool,
+    },
+
+    /// Guess the CPU of headerless images from their instruction
+    /// statistics, as `ud decompile` does without `--arch`.
+    GuessArch {
+        /// Input images.
+        inputs: Vec<PathBuf>,
+
+        /// Print every candidate's score, not just the verdict.
+        #[arg(short, long)]
+        verbose: bool,
+
+        /// Print what each signature of this candidate (`arm`, …)
+        /// found: hits, hits expected by chance, score.
+        #[arg(long)]
+        explain: Option<String>,
     },
 
     /// Verify a `.ud` source file: parse, then check every `@asm`
@@ -1015,7 +1033,12 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 || univdreams::format::macho::is_macho64(&bytes)
                 || univdreams::format::wasm::is_wasm(&bytes)
                 || univdreams::translate::decompile::container::looks_like_container(&bytes);
-            let source = if let Some(arch) = arch.as_deref().filter(|_| !container) {
+            let given = match arch.as_deref() {
+                None | Some("auto") => None,
+                Some("none") => Some("unknown"),
+                Some(name) => Some(name),
+            };
+            let source = if let Some(arch) = given.filter(|_| !container) {
                 headerless(&bytes, arch)?
             } else if univdreams::format::elf::is_elf64_le(&bytes) {
                 match univdreams::format::elf::Elf64File::parse(&bytes) {
@@ -1058,7 +1081,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                         );
                         univdreams::translate::decompile::decompile_raw_opaque_to_text(
                             &bytes,
-                            arch.as_deref().unwrap_or("unknown"),
+                            given.unwrap_or("unknown"),
                             load_addr.unwrap_or(0),
                         )
                     }
@@ -1114,6 +1137,37 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 let image = univdreams::format::raw::RawImage::new(bytes, load_addr);
                 univdreams::translate::decompile::decompile_raw_6502_to_text(&image)
                     .with_context(|| format!("decompile {} as 6502 raw", input.display()))?
+            } else if let Some(guess) = univdreams::analysis::cpu_detect::detect_cpu(&bytes) {
+                // No format recognised it: code whose CPU stands out.
+                // A guess disassembles images up to a size; larger ones
+                // (whole flash dumps, archives nothing unpacked) are
+                // labelled and kept as bytes unless `--arch` insists.
+                const AUTO_DISASSEMBLY_LIMIT: usize = 16 << 20;
+                let disassemble = bytes.len() <= AUTO_DISASSEMBLY_LIMIT;
+                eprintln!(
+                    "{}: detected CPU: {} (--arch {}; score {:.0}, next {:.0}){}",
+                    input.display(),
+                    guess.cpu.name,
+                    guess.cpu.arch,
+                    guess.score,
+                    guess.runner_up,
+                    if disassemble {
+                        ""
+                    } else {
+                        "; too large to disassemble without --arch"
+                    }
+                );
+                if disassemble {
+                    headerless(&bytes, guess.cpu.arch)?
+                } else {
+                    univdreams::ast::emit(
+                        &univdreams::translate::decompile::decompile_raw_labelled(
+                            &bytes,
+                            guess.cpu.arch,
+                            load_addr.unwrap_or(0),
+                        ),
+                    )
+                }
             } else {
                 // Nothing recognised it: keep it whole as opaque bytes.
                 headerless(&bytes, "unknown")?
@@ -1124,6 +1178,45 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             } else {
                 use std::io::Write as _;
                 std::io::stdout().write_all(source.as_bytes())?;
+            }
+            Ok(())
+        }
+        Command::GuessArch {
+            inputs,
+            verbose,
+            explain,
+        } => {
+            use univdreams::analysis::cpu_detect;
+            for input in &inputs {
+                let bytes =
+                    std::fs::read(input).with_context(|| format!("read {}", input.display()))?;
+                let verdict = cpu_detect::detect_cpu(&bytes)
+                    .map_or_else(|| "unknown".to_string(), |g| g.cpu.arch.to_string());
+                if verbose {
+                    let scores: Vec<String> = cpu_detect::cpu_scores(&bytes)
+                        .iter()
+                        .filter(|s| s.score > 0.0)
+                        .map(|s| format!("{}={:.0}", s.cpu.arch, s.score))
+                        .collect();
+                    println!(
+                        "{}\t{verdict}\tsmooth={:.2} {}",
+                        input.display(),
+                        cpu_detect::smoothness(&bytes),
+                        scores.join(" ")
+                    );
+                } else {
+                    println!("{}\t{verdict}", input.display());
+                }
+                if let Some(arch) = explain.as_deref() {
+                    let sigs = cpu_detect::explain(&bytes, arch)
+                        .with_context(|| format!("no candidate named {arch:?}"))?;
+                    for s in sigs {
+                        println!(
+                            "  {:24} hits {:8} expected {:10.1} score {:10.1}",
+                            s.signature, s.hits, s.expected, s.score
+                        );
+                    }
+                }
             }
             Ok(())
         }
