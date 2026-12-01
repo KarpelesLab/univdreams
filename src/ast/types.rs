@@ -25,7 +25,7 @@ pub struct Field {
 }
 
 /// A value that can appear on the right-hand side of a `Field`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 #[non_exhaustive]
 pub enum Value {
     /// A double-quoted string. Storage is the unescaped form.
@@ -37,6 +37,68 @@ pub enum Value {
     List(Vec<Value>),
     /// A nested block: `{ name: value, … }`.
     Block(Vec<Field>),
+    /// A `List` of `Int`s that are all bytes, held a byte each rather
+    /// than a `Value` each (a file's trailing data can be hundreds of
+    /// megabytes). It is that `List`: it prints the same and compares
+    /// equal to it. The parser makes one of a list of at least
+    /// [`Value::BYTES_MIN`] bytes; read either through
+    /// [`Value::as_bytes`].
+    Bytes(Vec<u8>),
+}
+
+impl Value {
+    /// The shortest list of bytes the parser reads as [`Value::Bytes`].
+    pub const BYTES_MIN: usize = 1024;
+
+    /// `bytes` as a list value: [`Value::Bytes`] from
+    /// [`Value::BYTES_MIN`] bytes on, as the parser reads it back.
+    #[must_use]
+    pub fn byte_list(bytes: &[u8]) -> Value {
+        if bytes.len() >= Self::BYTES_MIN {
+            Value::Bytes(bytes.to_vec())
+        } else {
+            Value::List(bytes.iter().map(|&b| Value::Int(u64::from(b))).collect())
+        }
+    }
+
+    /// The bytes of a [`Value::Bytes`], or of a [`Value::List`] whose
+    /// items are all `Int`s of at most `0xff`.
+    #[must_use]
+    pub fn as_bytes(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
+        match self {
+            Value::Bytes(b) => Some(b.as_slice().into()),
+            Value::List(items) => items
+                .iter()
+                .map(|v| match v {
+                    Value::Int(n) => u8::try_from(*n).ok(),
+                    _ => None,
+                })
+                .collect::<Option<Vec<u8>>>()
+                .map(Into::into),
+            _ => None,
+        }
+    }
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::String(a), Value::String(b)) => a == b,
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::List(a), Value::List(b)) => a == b,
+            (Value::Block(a), Value::Block(b)) => a == b,
+            (Value::Bytes(a), Value::Bytes(b)) => a == b,
+            (Value::Bytes(bytes), Value::List(items))
+            | (Value::List(items), Value::Bytes(bytes)) => {
+                bytes.len() == items.len()
+                    && bytes
+                        .iter()
+                        .zip(items)
+                        .all(|(b, v)| matches!(v, Value::Int(n) if *n == u64::from(*b)))
+            }
+            _ => false,
+        }
+    }
 }
 
 /// A `#[key=value]` annotation. Attributes live on structural

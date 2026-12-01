@@ -198,10 +198,7 @@ fn padding_entries(elf: &Elf64File, code: &[CodePadding]) -> Vec<Value> {
 fn padding_block(p: &(u64, Vec<u8>)) -> Value {
     Value::Block(vec![
         field("offset", Value::Int(p.0)),
-        field(
-            "bytes",
-            Value::List(p.1.iter().copied().map(byte_value).collect()),
-        ),
+        field("bytes", Value::byte_list(&p.1)),
     ])
 }
 

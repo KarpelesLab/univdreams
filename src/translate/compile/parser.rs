@@ -432,7 +432,13 @@ impl<'a> Parser<'a> {
             TokenKind::LBracket => {
                 self.bump();
                 let mut items = Vec::new();
-                if let TokenKind::Bytes(bytes) = &self.peek().kind {
+                if let TokenKind::Bytes(bytes) = &mut self.tokens[self.pos].kind {
+                    if bytes.len() >= Value::BYTES_MIN {
+                        let bytes = std::mem::take(bytes);
+                        self.pos += 1;
+                        self.expect(&TokenKind::RBracket, "`]` to close list")?;
+                        return Ok(Value::Bytes(bytes));
+                    }
                     items = bytes.iter().map(|&b| Value::Int(b.into())).collect();
                     self.pos += 1;
                 } else if self.peek().kind != TokenKind::RBracket {

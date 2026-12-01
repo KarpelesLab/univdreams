@@ -1034,6 +1034,27 @@ fn emit_value(out: &mut String, v: &Value, depth: usize) {
         Value::Int(n) => write!(out, "0x{n:x}").unwrap(),
         Value::List(items) => emit_list(out, items, depth),
         Value::Block(fields) => emit_block(out, fields, depth),
+        Value::Bytes(bytes) => {
+            // As the list of `Int`s it stands for: `0x0`, not `0x00`.
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            out.push('[');
+            let mut buf = Vec::with_capacity(bytes.len().min(1 << 16) * 6);
+            for (n, chunk) in bytes.chunks(1 << 16).enumerate() {
+                buf.clear();
+                for (i, &b) in chunk.iter().enumerate() {
+                    if n > 0 || i > 0 {
+                        buf.extend_from_slice(b", ");
+                    }
+                    buf.extend_from_slice(b"0x");
+                    if b >= 0x10 {
+                        buf.push(HEX[usize::from(b >> 4)]);
+                    }
+                    buf.push(HEX[usize::from(b & 15)]);
+                }
+                out.push_str(std::str::from_utf8(&buf).expect("ASCII"));
+            }
+            out.push(']');
+        }
     }
 }
 

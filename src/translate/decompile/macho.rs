@@ -475,7 +475,7 @@ fn field(name: &str, value: Value) -> Field {
 }
 
 fn byte_list(bytes: &[u8]) -> Value {
-    Value::List(bytes.iter().map(|b| Value::Int(u64::from(*b))).collect())
+    Value::byte_list(bytes)
 }
 
 /// Structurally emit an `LC_SEGMENT_64` body: segment header +

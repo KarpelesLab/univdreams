@@ -488,6 +488,9 @@ fn read_int_block(fields: &[Field], name: &str) -> Option<u64> {
 }
 
 fn read_byte_list(fields: &[Field], name: &str) -> Option<Vec<u8>> {
+    if let Some(Value::Bytes(b)) = lookup_value(fields, name) {
+        return Some(b.clone());
+    }
     let Some(Value::List(items)) = lookup_value(fields, name) else {
         return Option::None;
     };

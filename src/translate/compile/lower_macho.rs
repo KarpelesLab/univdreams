@@ -550,6 +550,7 @@ fn read_c_string_or_bytes(
     let value = lookup_field(fields, name)?;
     match value {
         Value::String(s) => Ok(s.as_bytes().to_vec()),
+        Value::Bytes(b) => Ok(b.clone()),
         Value::List(items) => {
             let mut out = Vec::with_capacity(items.len());
             for (i, item) in items.iter().enumerate() {
@@ -744,6 +745,9 @@ fn read_u32(fields: &[Field], name: &str) -> Result<u32, MachoLowerError> {
 
 fn read_byte_list(fields: &[Field], name: &str) -> Result<Vec<u8>, MachoLowerError> {
     let value = lookup_field(fields, name)?;
+    if let Value::Bytes(b) = value {
+        return Ok(b.clone());
+    }
     let Value::List(items) = value else {
         return Err(MachoLowerError::WrongShape {
             field: name.into(),

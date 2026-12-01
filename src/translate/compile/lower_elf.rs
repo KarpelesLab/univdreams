@@ -511,6 +511,10 @@ fn read_padding(build: &[crate::ast::Field]) -> Result<Vec<(u64, PaddingBytes)>,
             continue;
         }
         let bytes_value = lookup_field(fields, "bytes")?;
+        if let Value::Bytes(bytes) = bytes_value {
+            out.push((offset, PaddingBytes::Listed(bytes.clone())));
+            continue;
+        }
         let Value::List(byte_items) = bytes_value else {
             return Err(ElfLowerError::WrongShape {
                 field: "padding[].bytes".into(),

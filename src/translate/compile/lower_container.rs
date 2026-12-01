@@ -274,9 +274,12 @@ impl<'a> Fields<'a> {
 
     /// A list of byte values; empty when absent.
     pub fn bytes(&self, name: &str) -> Result<Vec<u8>> {
-        let Some(_) = self.get(name) else {
+        let Some(value) = self.get(name) else {
             return Ok(Vec::new());
         };
+        if let Value::Bytes(b) = value {
+            return Ok(b.clone());
+        }
         self.list(name)?
             .iter()
             .map(|v| match v {
@@ -603,14 +606,9 @@ fn lower_dtb(file: &UdFile) -> Result<Vec<u8>> {
         for v in b.list("gaps")? {
             let gap = match v {
                 Value::List(p) => match p.as_slice() {
-                    [Value::Int(at), Value::List(bytes)] => bytes
-                        .iter()
-                        .map(|x| match x {
-                            Value::Int(n) => u8::try_from(*n).ok(),
-                            _ => None,
-                        })
-                        .collect::<Option<Vec<u8>>>()
-                        .map(|g| (*at as usize, g)),
+                    [Value::Int(at), bytes @ (Value::List(_) | Value::Bytes(_))] => {
+                        bytes.as_bytes().map(|g| (*at as usize, g.into_owned()))
+                    }
                     _ => None,
                 },
                 _ => None,

@@ -967,7 +967,7 @@ fn field(name: &str, value: Value) -> Field {
 }
 
 fn byte_list(bs: &[u8]) -> Value {
-    Value::List(bs.iter().map(|b| Value::Int(u64::from(*b))).collect())
+    Value::byte_list(bs)
 }
 
 /// File offset at which the PE skeleton (DOS header + DOS stub +

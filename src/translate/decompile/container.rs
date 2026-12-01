@@ -330,7 +330,7 @@ fn int(name: &str, n: impl Into<u64>) -> Field {
 }
 
 fn byte_list(bytes: &[u8]) -> Value {
-    Value::List(bytes.iter().map(|b| Value::Int(u64::from(*b))).collect())
+    Value::byte_list(bytes)
 }
 
 /// `bytes` as a string field when they are UTF-8, else as a list.
