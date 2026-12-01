@@ -103,3 +103,33 @@ fn padded_call_keeps_its_prefixes() {
     ];
     assert_round_trips(Bitness::Bits64, &bytes, 0x1000);
 }
+
+#[test]
+fn switch_dispatch_the_encoder_wouldnt_give_back_stays_asm() {
+    // gcc's i386 jump-table dispatch: `cmp eax, 2; ja short`, here
+    // also after a `lea esi, [esi]` nop. Regenerated, the dispatch
+    // came out with a `ja rel32` and without the nop.
+    let table = Data {
+        addr: 0x2000,
+        bytes: [0x1010_u32, 0x1011, 0x1012]
+            .iter()
+            .flat_map(|t| t.to_le_bytes())
+            .collect(),
+    };
+    let dispatch = [
+        0x83, 0xf8, 0x02, // cmp eax, 2
+        0x77, 0x00, // ja (patched below)
+        0xff, 0x24, 0x85, 0x00, 0x20, 0x00, 0x00, // jmp [eax*4+0x2000]
+    ];
+    for lead in [&[][..], &[0x8d, 0x74, 0x26, 0x00][..]] {
+        let mut bytes = lead.to_vec();
+        bytes.extend_from_slice(&dispatch);
+        // Pad so the cases sit at 0x1010.., `ja` to the first.
+        bytes.resize(0x10, 0x90);
+        bytes.extend_from_slice(&[0x40, 0x40, 0xc3]); // inc eax; inc eax; ret
+        let ja = lead.len() + 3;
+        bytes[ja + 1] = u8::try_from(0x10 - (ja + 2)).unwrap();
+        let (text, lowered) = rebuild_with(Bitness::Bits32, &bytes, 0x1000, &table);
+        assert_eq!(lowered, bytes, "{text}");
+    }
+}

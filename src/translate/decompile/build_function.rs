@@ -3616,6 +3616,24 @@ fn try_switch_pair(
         let rva = absolute.saturating_sub(image_base);
         cases.push(rva);
     }
+    // The lower path regenerates the whole dispatch: only take it
+    // when that gives back these bytes. A short `ja`, an `eax`-form
+    // `cmp`, or instructions folded in ahead of the `cmp` would be
+    // lost otherwise.
+    let regenerated = crate::arch::x86::encode_msvc_jmp_table_dispatch(
+        &selector_reg,
+        cases.len(),
+        default_addr,
+        table_va,
+        a_ip,
+    )
+    .ok()?;
+    if regenerated.len() != a_bytes.len() + b_bytes.len()
+        || regenerated[..a_bytes.len()] != *a_bytes
+        || regenerated[a_bytes.len()..] != *b_bytes
+    {
+        return None;
+    }
     Some(Stmt::Switch {
         selector: selector_reg,
         cases,
