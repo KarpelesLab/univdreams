@@ -25,6 +25,8 @@
 //!   and ST DfuSe files; [`uf2`] — UF2 block files.
 //! * [`tiano`] — EFI 1.1 and Tiano compression (UEFI compression
 //!   sections), matching EDK2's compressors byte for byte.
+//! * [`bzip2`] — bzip2 streams: decoding, and a compressor matching
+//!   reference bzip2 1.0 (`bzip2 -1` … `-9`) byte for byte.
 //! * [`lzma`] — LZMA ".lzma alone" streams: decoding, an encoder
 //!   matching EDK2's `LzmaCompress`, and the x86 BCJ filter.
 //! * [`xz`] — xz files: exact structure and a decoder (LZMA2, delta
@@ -37,6 +39,7 @@
 //! project's scope warranted.
 
 pub mod ar;
+pub mod bzip2;
 pub mod deflate;
 pub mod dfu;
 pub mod dtb;
