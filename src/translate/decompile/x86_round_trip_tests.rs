@@ -187,3 +187,22 @@ fn switch_after_a_short_jcc_sees_its_own_address() {
     assert!(text.contains("switch (eax)"), "{text}");
     assert_eq!(lowered, bytes, "{text}");
 }
+
+#[test]
+fn a_jmp_into_a_loop_not_lifted_as_one_stays() {
+    // The then-arm ends with the `jmp` to the test of a loop whose
+    // body is the else-arm. The loop would carry that `jmp`, so it
+    // was left out of the arm, but the loop doesn't fit in the arm
+    // and isn't lifted: the `jmp` was lost.
+    let bytes = [
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x03, // je 0x1007
+        0x40, // inc eax
+        0xeb, 0x01, // jmp 0x1008
+        0x48, // 0x1007: dec eax
+        0x85, 0xc0, // 0x1008: test eax, eax
+        0x75, 0xfb, // jne 0x1007
+        0xc3, // ret
+    ];
+    assert_round_trips(Bitness::Bits32, &bytes, 0x1000);
+}

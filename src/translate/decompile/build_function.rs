@@ -70,16 +70,6 @@ pub fn build_function(
         codec_bits,
     };
 
-    // Loops can fold the unconditional `jmp` from the block right
-    // before the body into their `entry_jmp_bytes`. Track which
-    // blocks need a trailing instruction truncated for that.
-    let mut pre_jmp_truncate: HashMap<usize, usize> = HashMap::new();
-    for lg in loops.iter().flatten() {
-        if let Some(idx) = lg.pre_jmp_block_idx {
-            pre_jmp_truncate.insert(idx, 1);
-        }
-    }
-
     emit_blocks_in_range(
         &mut body,
         f,
@@ -87,7 +77,6 @@ pub fn build_function(
         &loops,
         &groups,
         &lifts,
-        &pre_jmp_truncate,
         &ctx,
         true,
     );
@@ -4823,12 +4812,15 @@ fn emit_blocks_in_range(
     loops: &[Option<LoopGroup>],
     groups: &[Option<IfElseGroup>],
     lifts: &[Option<BlockTailLift>],
-    pre_jmp_truncate: &HashMap<usize, usize>,
     ctx: &EmitCtx<'_>,
     is_top_level: bool,
 ) {
     let range_start = range.start;
     let range_end = range.end;
+    // A loop folds the `jmp` ending the block right before its body
+    // into its `entry_jmp_bytes`: the block emitted just before it,
+    // here, when its jmp was left out for that.
+    let mut jmp_left_to_loop: Option<usize> = None;
     let mut i = range_start;
     while i < range_end {
         let is_first_of_range = i == range_start;
@@ -4847,7 +4839,6 @@ fn emit_blocks_in_range(
                     loops,
                     groups,
                     lifts,
-                    pre_jmp_truncate,
                     ctx,
                     false,
                 );
@@ -4892,12 +4883,15 @@ fn emit_blocks_in_range(
                         ctx,
                     );
                 }
-                let entry_jmp_bytes = lg.pre_jmp_block_idx.and_then(|pre_idx| {
-                    f.blocks[pre_idx]
-                        .insns
-                        .last()
-                        .map(|insn| insn.original_bytes.clone())
-                });
+                let entry_jmp_bytes = lg
+                    .pre_jmp_block_idx
+                    .filter(|&pre_idx| jmp_left_to_loop == Some(pre_idx))
+                    .and_then(|pre_idx| {
+                        f.blocks[pre_idx]
+                            .insns
+                            .last()
+                            .map(|insn| insn.original_bytes.clone())
+                    });
                 out.push(Stmt::Loop {
                     cond_text: lg.cond_text.clone(),
                     entry_jmp_bytes,
@@ -4973,23 +4967,12 @@ fn emit_blocks_in_range(
                     loops,
                     groups,
                     lifts,
-                    pre_jmp_truncate,
                     ctx,
                     false,
                 );
                 let else_body = group.else_range.clone().map(|er| {
                     let mut v = Vec::new();
-                    emit_blocks_in_range(
-                        &mut v,
-                        f,
-                        er,
-                        loops,
-                        groups,
-                        lifts,
-                        pre_jmp_truncate,
-                        ctx,
-                        false,
-                    );
+                    emit_blocks_in_range(&mut v, f, er, loops, groups, lifts, ctx, false);
                     v
                 });
                 out.push(Stmt::IfBranch {
@@ -5009,7 +4992,16 @@ fn emit_blocks_in_range(
         // its `// block:` comment and the last block omits the
         // terminator comment.
         let is_last_of_range = i + 1 == range_end;
-        let truncate_trailing = pre_jmp_truncate.get(&i).copied().unwrap_or(0);
+        // Leave the `jmp` out for the loop that starts next, if it
+        // is emitted here: within this range, as the next block.
+        let next_loop_takes_jmp = loops
+            .get(i + 1)
+            .and_then(Option::as_ref)
+            .is_some_and(|lg| lg.pre_jmp_block_idx == Some(i) && lg.tail_idx < range_end);
+        let truncate_trailing = usize::from(next_loop_takes_jmp);
+        if next_loop_takes_jmp {
+            jmp_left_to_loop = Some(i);
+        }
         let emit_term_default = truncate_trailing == 0;
         let emit_block_comment = if is_top_level {
             i > 0
