@@ -8,6 +8,153 @@ Until we hit `1.0.0`, minor-version bumps signal intentional API breakage.
 
 ## [Unreleased]
 
+## [0.6.0](https://github.com/KarpelesLab/univdreams/compare/v0.5.1...v0.6.0) - 2026-12-01
+
+### Documentation
+
+- the .ud shape of firmware containers
+
+### ELF
+
+- functions built and checked side by side, checked from text
+- objects with several sections of one name (COMDAT .group)
+- big-endian files, and malformed ones as raw images
+- verify decompiles compile back, keep failing functions as bytes
+
+### Hexagon
+
+- one @asm per instruction packet; .new slots for conditional loads and compound ops
+
+### IA-64
+
+- bundle decoder; ELF 50, PE 0x200 and --arch ia64 disassemble
+
+### M32R
+
+- little-endian code, read a word at a time
+
+### MSRV
+
+- no if-let guard in evm; CI checks with 1.89 for real
+
+### PE
+
+- a large code section's functions lifted and checked side by side
+- keep header bytes the structured fields don't rebuild as @raw
+- verify decompiles compile back; quote call targets that aren't names
+
+### SLEIGH
+
+- split code into functions at symbols, entry points and call targets
+- index constructor cases by the bits that split them
+- a register a field names isn't shown as an address
+- an exported address shows unsigned, wrapped to its space
+- a constraint after a subtable is checked past its bytes
+- ARC ARCompact and ARCv2 specs written for univdreams
+- C166/XC16x and M32R specs written for univdreams
+- DEC Alpha and IBM S/390 / z/Architecture specs
+- checked varnode slice bounds (debug overflow compiling Hexagon)
+- 128-bit context register; Hexagon and PA-RISC decode
+- 124 of 126 Ghidra languages compile
+- RISC-V, AVR, NDS32, V850, PIC-18 compile; keep constructors whose p-code fails
+
+### SSA
+
+- live-after sets only for instructions that write a register
+
+### UEFI
+
+- capsules, flash images and firmware volumes decompile to their structure
+
+### Ast
+
+- long byte lists held a byte each
+- byte lists emitted without fmt
+
+### Common
+
+- par_map's docs don't link a private constant
+
+### Compile
+
+- container sections moved into their payload files, not copied
+- lex and parse large sources faster
+
+### Containers
+
+- SGO blocks unpacked like ODX data, uncompressed Simos XOR blocks
+- VW flash blocks decrypted and decompressed under VW_Flash's published schemes
+- Award BIOS images, LHA modules unpacked and re-packed by ar002's lh5 encoder
+- fat (universal) Mach-O, each slice decompiled as the Mach-O it is
+- VW/Audi FRF archives, ODX flash containers and SGO images
+- PEs in UEFI up to 1 MiB, xz payloads to 16 MiB, bzip2 to 64 MiB
+- flat code starts a function at the header's entry point
+- ZIP archives
+- payloads that name no CPU get the one they look like
+- PCI option ROMs
+- coreboot CBFS, with LZMA re-made at cbfstool's settings
+- flash images that start with a firmware volume
+- TE images decompile as the PE they were cut from
+- Chromium / coreboot flash maps
+- bzip2 streams, re-made by the ported compressor
+- Android boot images and xz streams
+- ar, tar, TRX, .lzma, USB DFU / DfuSe and UF2
+- Qualcomm MBN; overlapping records; device-tree padding
+- device trees and U-Boot legacy images
+- Intel HEX, S-records, TI-TXT and gzip decompile to structure plus payload
+
+### Decompile
+
+- Mach-O code sections as @asm functions, verified per function
+- ARM64 PE code as @asm, functions from .pdata, exports, entry and bl
+- AArch64 instruction text from Ghidra's SLEIGH specification
+- x86 and AArch64 code outside sections, disassembled natively
+
+### Emit
+
+- quote a call target of several bracket groups
+
+### Format
+
+- LZ4HC r131 frames as cbfstool writes them, re-making CBFS LZ4 data
+- LZMA SDK 19.00's encoder, re-making newer Aptio V streams
+- liblzma's LZMA2 encoder, re-making xz files
+- LZMA SDK 4.43's encoder, re-making AMI Aptio IV LZMA sections
+- bzip2 decompressor and a compressor matching bzip2 1.0
+- xz container structure and decoder
+- LZMA decoder and an encoder matching EDK2's LzmaCompress
+- EFI and Tiano compression matching EDK2's compressors
+
+### Gzip
+
+- re-deflate payloads with ports of zlib's and GNU gzip's compressors
+
+### Macho
+
+- a file cut short inside a segment parses, keeping the bytes it has
+
+### Roadmap
+
+- VW FRF/SGO and Award BIOS containers, corpus numbers
+- ARM64 PE and Mach-O code as @asm, fat Mach-O, corpus numbers
+- AArch64 text from SLEIGH, objdump agreement on the corpus
+- large inputs within two minutes, what's left in memory
+- native x86/AArch64 flat code, corpus numbers
+- exported addresses, corpus measurement
+- x86 functions no longer kept as bytes for not compiling back
+
+### Sleigh
+
+- a field constraint after a complex one takes its value
+
+### Sleigh-specs
+
+- AArch64 BFI/BFC and MOV/ORR shown as objdump picks them
+
+### Ud
+
+- parse large sources in a fraction of the memory
+
 ## [0.5.1](https://github.com/KarpelesLab/univdreams/compare/v0.5.0...v0.5.1) - 2026-11-03
 
 ### Documentation
