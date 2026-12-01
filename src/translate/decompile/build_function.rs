@@ -1837,7 +1837,7 @@ fn fold_early_returns_in_seq(
     let mut i = 0;
     while i < stmts.len() {
         let stmt_start = *cursor;
-        let advance = stmt_total_bytes(&stmts[i]);
+        let advance = stmt_total_bytes_at(&stmts[i], stmt_start);
         let mut replaced = false;
         if let Stmt::Asm { text, bytes } = &stmts[i]
             && let Some(rewrite) =
@@ -2003,7 +2003,7 @@ fn collect_return_targets_in_seq(stmts: &[Stmt], cursor: &mut u64, out: &mut Has
         // Advance the outer cursor by the first stmt's bytes — we
         // re-evaluate from `i+1` to catch overlapping shapes too
         // (rare, but harmless).
-        let first_bytes = stmt_total_bytes(&stmts[i]);
+        let first_bytes = stmt_total_bytes_at(&stmts[i], *cursor);
         *cursor += first_bytes as u64;
         // Recurse into nested bodies.
         match &stmts[i] {
@@ -2192,16 +2192,6 @@ fn stmt_total_bytes_at(stmt: &Stmt, cursor: u64) -> usize {
     }
 }
 
-/// Cursor-less size: assumes a fresh cursor at 0. Accurate for
-/// every statement except `Stmt::Goto`, whose encoded size
-/// depends on the displacement; the worst-case (5-byte rel32)
-/// is returned in that case via the encoder. Callers that
-/// already track a cursor should call [`stmt_total_bytes_at`]
-/// directly.
-fn stmt_total_bytes(stmt: &Stmt) -> usize {
-    stmt_total_bytes_at(stmt, 0)
-}
-
 fn stmts_total_bytes_at(stmts: &[Stmt], mut cursor: u64) -> usize {
     let mut n = 0;
     for s in stmts {
@@ -2243,7 +2233,7 @@ fn fold_dead_register_moves(
     let mut i = 0;
     while i < stmts.len() {
         let stmt_start = cursor;
-        let stmt_len = stmt_total_bytes(&stmts[i]);
+        let stmt_len = stmt_total_bytes_at(&stmts[i], stmt_start);
         let mut deleted = false;
         if let Stmt::Move { dst, bytes, .. } = &stmts[i]
             && is_gpr_name(dst)
@@ -3334,7 +3324,7 @@ fn fold_switch_jump_tables(
     let mut i = 0;
     while i < stmts.len() {
         let cmp_start = cursor;
-        let cmp_bytes_len = stmt_total_bytes(&stmts[i]) as u64;
+        let cmp_bytes_len = stmt_total_bytes_at(&stmts[i], cmp_start) as u64;
         // Find the next byte-bearing stmt past zero-byte
         // intermediates (comments, labels). The cmp+ja text was
         // emitted between block boundaries, so the indirect jmp
@@ -3342,7 +3332,7 @@ fn fold_switch_jump_tables(
         let mut j = i + 1;
         let mut between_bytes: u64 = 0;
         while j < stmts.len() {
-            let len = stmt_total_bytes(&stmts[j]);
+            let len = stmt_total_bytes_at(&stmts[j], cursor + cmp_bytes_len);
             if len > 0 {
                 break;
             }
@@ -3384,7 +3374,7 @@ fn fold_switch_jump_tables(
                 for (off, line) in dispatch_lines.into_iter().enumerate() {
                     stmts.insert(i + off, Stmt::Comment(line));
                 }
-                cursor += stmt_total_bytes(&stmts[i + inserted]) as u64;
+                cursor += stmt_total_bytes_at(&stmts[i + inserted], cursor) as u64;
                 i += inserted + 1;
                 continue;
             }
@@ -4235,7 +4225,7 @@ fn insert_labels_in_seq(stmts: &mut Vec<Stmt>, base_ip: u64, targets: &HashSet<u
             _ => {}
         }
         let _ = sub_handled;
-        cursor += stmt_total_bytes(&stmts[i]) as u64;
+        cursor += stmt_total_bytes_at(&stmts[i], stmt_start) as u64;
         i += 1;
     }
     cursor

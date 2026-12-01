@@ -159,3 +159,31 @@ fn branch_targets_wrap_around_the_address_space() {
     assert_round_trips(Bitness::Bits32, &bytes, 0x1000);
     assert_round_trips(Bitness::Bits64, &bytes, 0x1000);
 }
+
+#[test]
+fn switch_after_a_short_jcc_sees_its_own_address() {
+    // Switch recognition sized the `je` ahead of it as if at address
+    // 0, a `jcc rel32`: four bytes too many, so the dispatch's `ja`
+    // was decoded from the wrong address and lowered to the wrong
+    // displacement.
+    let table = Data {
+        addr: 0x2000,
+        bytes: [0x1015_u32, 0x1016, 0x1017]
+            .iter()
+            .flat_map(|t| t.to_le_bytes())
+            .collect(),
+    };
+    let bytes = [
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x14, // je 0x1018
+        0x40, // 0x1004: inc eax
+        0x83, 0xf8, 0x02, // cmp eax, 2
+        0x0f, 0x87, 0xf6, 0xff, 0xff, 0xff, // ja 0x1004
+        0xff, 0x24, 0x85, 0x00, 0x20, 0x00, 0x00, // jmp [eax*4+0x2000]
+        0x40, 0x40, 0x40, // inc eax (x3)
+        0xc3, // ret
+    ];
+    let (text, lowered) = rebuild_with(Bitness::Bits32, &bytes, 0x1000, &table);
+    assert!(text.contains("switch (eax)"), "{text}");
+    assert_eq!(lowered, bytes, "{text}");
+}
