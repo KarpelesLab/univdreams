@@ -4066,6 +4066,7 @@ fn make_goto_stmt(
     target_addr: u64,
     bitness: crate::arch::x86::Bitness,
 ) -> Option<Stmt> {
+    use crate::arch::codec::{ArchCodec, EncodeHints};
     use crate::arch::x86::{FlowControl, Mnemonic};
     let insns = crate::arch::x86::decode(bitness, bytes, ip).ok()?;
     let last = insns.last()?;
@@ -4084,6 +4085,13 @@ fn make_goto_stmt(
             // rel8 but the compiler picked the wider form; we
             // preserve that to keep the round-trip byte-equal.
             let wide = bytes.len() > 2;
+            // Lowering re-encodes it: a `jmp` it wouldn't give back
+            // as is (`bnd jmp`, a `jmp rel16`) stays `@asm`.
+            let codec = crate::arch::x86::X86Codec(bitness);
+            let encoded = codec.encode_jump(ip, target_addr, EncodeHints::wide(wide));
+            if encoded.ok().as_deref() != Some(bytes) {
+                return None;
+            }
             Some(Stmt::Goto { target_addr, wide })
         }
         FlowControl::ConditionalBranch => {
@@ -4106,6 +4114,17 @@ fn make_goto_stmt(
             let cmp_bytes = bytes[..bytes.len() - jcc_bytes_len].to_vec();
             let cond_code = crate::arch::x86::jcc_cond_code_from_bytes(&last.original_bytes)?;
             let wide = jcc_bytes_len > 2;
+            let codec = crate::arch::x86::X86Codec(bitness);
+            let jcc_ip = ip.wrapping_add(cmp_bytes.len() as u64);
+            let encoded = codec.encode_cond_jump_with_code(
+                cond_code,
+                jcc_ip,
+                target_addr,
+                EncodeHints::wide(wide),
+            );
+            if encoded.ok().as_deref() != Some(&last.original_bytes[..]) {
+                return None;
+            }
             Some(Stmt::IfGoto {
                 cond_text,
                 target_addr,

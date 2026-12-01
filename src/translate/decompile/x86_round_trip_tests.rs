@@ -206,3 +206,18 @@ fn a_jmp_into_a_loop_not_lifted_as_one_stays() {
     ];
     assert_round_trips(Bitness::Bits32, &bytes, 0x1000);
 }
+
+#[test]
+fn a_jmp_the_encoder_wouldnt_give_back_stays_asm() {
+    // CET's `bnd jmp` (the `f2` prefix): as a `goto` it was encoded
+    // back without the prefix.
+    let bytes = [
+        0x85, 0xc0, // test eax, eax
+        0x74, 0x06, // je 0x100a
+        0xf2, 0xe9, 0x01, 0x00, 0x00, 0x00, // bnd jmp 0x100b
+        0xff, 0xc0, // 0x100a: inc eax
+        0xc3, // ret
+    ];
+    assert_round_trips(Bitness::Bits32, &bytes, 0x1000);
+    assert_round_trips(Bitness::Bits64, &bytes, 0x1000);
+}
