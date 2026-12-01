@@ -16,7 +16,8 @@
 //! [`compress`] reproduces the compressors byte for byte, quirks
 //! included, starting from the state of a fresh process (the C keeps
 //! its state in globals); [`decompress`] follows EDK2's
-//! `Decompress.c`.
+//! `Decompress.c`. [`lh5_encode`] is the same encoder as ar002 has it
+//! for LHA's raw `-lh5-` streams, giving up on data it can't pack.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -444,6 +445,36 @@ pub fn compress(data: &[u8], version: Version) -> Vec<u8> {
     out
 }
 
+/// The text buffer of ar002's `-lh5-` encoder (Haruhiko Okumura's
+/// archiver, the code `EfiCompress` comes from), which outlives one
+/// file: an archiver compressing several files in one run starts each
+/// from what the last one left, and that decides which of two equally
+/// long matches past the end of a short file is taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lh5Text(Vec<u8>);
+
+impl Default for Lh5Text {
+    /// A fresh process's buffer.
+    fn default() -> Self {
+        Lh5Text(vec![0; 2 * (1 << 13) + MAXMATCH as usize])
+    }
+}
+
+/// The raw `-lh5-` stream ar002 writes for `data`, its text buffer
+/// starting as `text` and left as the encoder leaves it; `None` when
+/// ar002 gives up because the output catches up with the input read
+/// so far (and stores the file as `-lh0-`).
+#[must_use]
+pub fn lh5_encode(data: &[u8], text: &mut Lh5Text) -> Option<Vec<u8>> {
+    let mut e = Encoder::new(data, Version::Efi);
+    e.ar002 = true;
+    e.out.clear();
+    e.text = std::mem::take(&mut text.0);
+    e.encode();
+    text.0 = std::mem::take(&mut e.text);
+    (!e.unpackable).then_some(e.out)
+}
+
 /// Huffman-tree scratch shared by the three alphabets.
 struct Huff {
     left: [u16; 2 * NC - 1],
@@ -574,6 +605,10 @@ impl Huff {
 
 struct Encoder<'a> {
     tiano: bool,
+    /// ar002's `-lh5-`: stop when the output catches up with the input
+    /// read so far.
+    ar002: bool,
+    unpackable: bool,
     wndbit: u32,
     wndsiz: i32,
     np: usize,
@@ -627,6 +662,8 @@ impl<'a> Encoder<'a> {
         out.extend_from_slice(&[0; 8]);
         Encoder {
             tiano,
+            ar002: false,
+            unpackable: false,
             wndbit,
             wndsiz: w as i32,
             np: wndbit as usize + 1,
@@ -927,7 +964,7 @@ impl<'a> Encoder<'a> {
         if self.match_len > self.remainder {
             self.match_len = self.remainder;
         }
-        while self.remainder > 0 {
+        while self.remainder > 0 && !self.unpackable {
             let mut last_len = self.match_len;
             let last_pos = self.match_pos;
             self.get_next_match();
@@ -952,9 +989,11 @@ impl<'a> Encoder<'a> {
                 }
             }
         }
-        self.send_block();
-        // Flush remaining bits.
-        self.put_bits(7, 0);
+        if !self.unpackable {
+            self.send_block();
+            // Flush remaining bits.
+            self.put_bits(7, 0);
+        }
     }
 
     fn output(&mut self, c: u32, p: u32) {
@@ -964,6 +1003,9 @@ impl<'a> Encoder<'a> {
             let room = if self.tiano { 5 * 8 } else { 3 * 8 };
             if self.output_pos >= BUF_SIZ - room {
                 self.send_block();
+                if self.unpackable {
+                    return;
+                }
                 self.output_pos = 0;
             }
             self.cpos = self.output_pos;
@@ -987,8 +1029,12 @@ impl<'a> Encoder<'a> {
     fn put_bits(&mut self, mut n: i32, x: u32) {
         while n >= self.bit_count {
             n -= self.bit_count;
-            self.out.push((self.sub_bit_buf | (x >> n)) as u8);
-            self.comp_size += 1;
+            if self.ar002 && self.comp_size as usize >= self.src_pos {
+                self.unpackable = true;
+            } else {
+                self.out.push((self.sub_bit_buf | (x >> n)) as u8);
+                self.comp_size += 1;
+            }
             self.sub_bit_buf = 0;
             self.bit_count = 8;
         }
@@ -1162,6 +1208,9 @@ impl<'a> Encoder<'a> {
                 self.encode_c(usize::from(self.buf[pos]));
                 pos += 1;
             }
+            if self.unpackable {
+                return;
+            }
         }
         self.c_freq[..NC].fill(0);
         self.p_freq[..np].fill(0);
@@ -1268,6 +1317,57 @@ mod tests {
                 let c = compress(data, v);
                 assert_eq!((c.len(), fnv(&c)), (*len, *hash), "{v:?}");
                 assert_eq!(decompress(&c, v).as_deref(), Some(&data[..]), "{v:?}");
+            }
+        }
+    }
+
+    /// Bytes from the high bits of the same generator: incompressible.
+    fn noise(n: usize, seed: u64) -> Vec<u8> {
+        let mut x = seed;
+        (0..n)
+            .map(|_| {
+                x = x
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (x >> 33) as u8
+            })
+            .collect()
+    }
+
+    /// Four files added to one archive by one run of Okumura's ar002
+    /// (built from its C source): each `-lh5-` stream from the buffer
+    /// the last file left, the noise stored once the output caught up
+    /// with the input.
+    #[test]
+    fn lh5_matches_ar002_in_one_run() {
+        let files = [
+            sample(20_000, 5, 40, 6_000),
+            sample(1_500, 6, 20, 500),
+            noise(5_000, 8),
+            sample(3_000, 7, 30, 1_000),
+        ];
+        let hashes = [
+            0x9ffa_93f1_9130_b12b,
+            0xa8f8_f6d1_9d69_57c5,
+            0xa524_b102_d161_040f,
+            0xeb84_6c59_c9f5_e864,
+        ];
+        let want = [
+            Some((4_149, 0xd0c2_f802_5743_864f)),
+            Some((286, 0xf448_758f_e54a_dd78)),
+            None,
+            Some((556, 0x2a57_2457_cdd6_463c)),
+        ];
+        let mut text = Lh5Text::default();
+        for ((data, hash), want) in files.iter().zip(hashes).zip(want) {
+            assert_eq!(fnv(data), hash);
+            let got = lh5_encode(data, &mut text);
+            assert_eq!(got.as_ref().map(|s| (s.len(), fnv(s))), want);
+            if let Some(s) = got {
+                let mut efi = u32::try_from(s.len()).unwrap().to_le_bytes().to_vec();
+                efi.extend(u32::try_from(data.len()).unwrap().to_le_bytes());
+                efi.extend(s);
+                assert_eq!(decompress(&efi, Version::Efi).as_ref(), Some(data));
             }
         }
     }

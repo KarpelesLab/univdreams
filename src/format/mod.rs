@@ -33,6 +33,8 @@
 //!   reference bzip2 1.0 (`bzip2 -1` … `-9`) byte for byte.
 //! * [`lzma`] — LZMA ".lzma alone" streams: decoding, an encoder
 //!   matching EDK2's `LzmaCompress`, and the x86 BCJ filter.
+//! * [`lha`] — LHA members (`-lh5-`, `-lh0-`) as Award BIOS images
+//!   chain them.
 //! * [`vw`] — Volkswagen group flash files: ODIS FRF archives, ODX
 //!   flash containers and SGO images.
 //! * [`xz`] — xz files: exact structure and a decoder (LZMA2, delta
@@ -56,6 +58,7 @@ pub mod evm;
 pub mod fmap;
 pub mod gzip;
 pub mod ihex;
+pub mod lha;
 pub mod lz4;
 pub mod lzma;
 pub mod macho;

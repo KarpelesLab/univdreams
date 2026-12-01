@@ -1095,3 +1095,79 @@ fn java_class_is_not_a_fat_macho() {
     assert!(univdreams::format::macho::fat_archs(&class).is_none());
     assert!(decompile_container(&class, None).is_none());
 }
+
+/// An LHA member as Award's tools write it (ar002's level-1 header),
+/// then the end-of-archive byte.
+fn lha_member(name: &str, time: u32, data: &[u8], stream: Option<Vec<u8>>) -> Vec<u8> {
+    use univdreams::format::lha::{Header, crc16};
+    let (method, stored) = match stream {
+        Some(s) => (*b"-lh5-", s),
+        None => (*b"-lh0-", data.to_vec()),
+    };
+    let h = Header {
+        method,
+        csize: u32::try_from(stored.len()).unwrap(),
+        osize: u32::try_from(data.len()).unwrap(),
+        time,
+        attr: 0x20,
+        name: name.as_bytes().to_vec(),
+        crc: crc16(data),
+        os: 0x20,
+        sum: 0,
+    };
+    let mut out = h.write_derived();
+    out.extend(stored);
+    out.push(0);
+    out
+}
+
+/// An Award BIOS image: `-lh5-` modules packed one after another by
+/// ar002's encoder (each from the buffer the last left), a stored one,
+/// the fill, and the boot block entered at the reset vector.
+#[test]
+fn award_bios_modules_are_unpacked() {
+    use univdreams::format::tiano::{Lh5Text, lh5_encode};
+    let code: Vec<u8> = (0..6000u32)
+        .map(|i| [0x55, 0x8b, 0xec, 0x50, 0xb8, 0x34, 0x12, 0x58, 0x5d, 0xc3][(i % 10) as usize])
+        .collect();
+    let logo = b"Award logo bitmap, small and packed after the system BIOS. ".repeat(25);
+    let stored: Vec<u8> = (0..3000u32)
+        .map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()[1])
+        .collect();
+    let mut text = Lh5Text::default();
+    let mut rom = lha_member(
+        "sysbios.bin",
+        0x5000_0000,
+        &code,
+        lh5_encode(&code, &mut text),
+    );
+    rom.extend(lha_member(
+        "AWARDEPA.BIN",
+        0x4002_0000,
+        &logo,
+        lh5_encode(&logo, &mut text),
+    ));
+    rom.extend(lha_member("raw.bin", 0x4007_0000, &stored, None));
+    rom.resize(0xE000, 0xFF);
+    rom.extend((0..0x1FF0u32).map(|i| (i * 7 + i / 13).to_le_bytes()[0]));
+    rom.extend([0xEA, 0x5B, 0xE0, 0x00, 0xF0]);
+    rom.extend(b"*MRB*");
+    rom.resize(0x10000, 0);
+    let ast = round_trip(&rom, "lha", None);
+    let out = univdreams::ast::emit(&ast);
+    for want in [
+        "method: \"lh5\"",
+        "method: \"lh0\"",
+        "time: 0x50000000",
+        "fill: 0xff",
+        "arch: \"x86_16\"",
+        "@section(\"code_e000\", 0xe000)",
+        "fn entry()",
+        "@asm(\"push bp\"",
+    ] {
+        assert!(out.contains(want), "{want} missing:\n{out}");
+    }
+    // Every stream is re-made: none kept, no fresh buffer needed.
+    assert!(!out.contains("stream:"), "{out}");
+    assert!(!out.contains("fresh:"), "{out}");
+}

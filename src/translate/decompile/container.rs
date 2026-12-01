@@ -46,6 +46,7 @@ mod archive;
 mod cbfs;
 mod firmware;
 mod fmap;
+mod lha;
 mod uefi;
 mod vw;
 
@@ -89,6 +90,7 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
         || bytes.starts_with(crate::format::vw::SGO_MAGIC)
         || crate::format::vw::is_odx(bytes)
         || crate::format::macho::fat_archs(bytes).is_some()
+        || crate::format::lha::Header::parse(bytes).is_some()
 }
 
 /// A UEFI capsule, firmware volume, or flash image holding one.
@@ -239,6 +241,7 @@ const FORMATS: &[(&str, ParseFn)] = &[
     ("cbfs", cbfs::cbfs),
     ("sgo", vw::sgo),
     ("odx", vw::odx),
+    ("lha", lha::lha),
     ("zip", archive::zip),
     ("pci_rom", firmware::pci_rom),
     ("gzip", gzip),
