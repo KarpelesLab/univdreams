@@ -153,8 +153,8 @@ impl SsaInfo {
     }
 }
 
-/// Per-block live-in / live-out sets, plus per-instruction
-/// live-after sets.
+/// Per-block live-in / live-out sets, plus live-after sets for each
+/// instruction that writes a register.
 #[allow(clippy::struct_field_names)]
 #[derive(Debug, Clone, Default)]
 pub struct Liveness {
@@ -246,7 +246,12 @@ where
     for (b, brw) in block_rw.iter().enumerate() {
         let mut live = live_out[b].clone();
         for (ip, reads, writes) in brw.iter().rev() {
-            live_after_insn.insert(*ip, live.clone());
+            // Only after register writes, the one question asked of it
+            // (is what this wrote still needed?): a set per instruction
+            // of a large function is gigabytes.
+            if writes.iter().any(|w| matches!(w, Var::Reg(_))) {
+                live_after_insn.insert(*ip, live.clone());
+            }
             for w in writes {
                 live.remove(w);
             }
