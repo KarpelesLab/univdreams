@@ -135,8 +135,13 @@ pub fn register() {
 }
 
 fn factory(arch_name: Option<&str>, e_machine: Option<u64>) -> Option<Box<dyn ArchCodec>> {
-    let named =
-        arch_name.is_some_and(|n| n == "unknown" || ELF_MACHINES.iter().any(|(_, m)| *m == n));
+    // Also any name `--arch` takes for a SLEIGH language: code
+    // disassembled with it has every instruction's bytes pinned.
+    let named = arch_name.is_some_and(|n| {
+        n == "unknown"
+            || ELF_MACHINES.iter().any(|(_, m)| *m == n)
+            || crate::translate::decompile::sleigh::named_language(n).is_some()
+    });
     let numbered = e_machine
         .and_then(|m| u16::try_from(m).ok())
         .is_some_and(|m| elf_machine_name(m).is_some());
@@ -163,6 +168,8 @@ mod tests {
     fn factory_claims_only_known_names() {
         assert!(factory(Some("hexagon"), None).is_some());
         assert!(factory(Some("unknown"), None).is_some());
+        assert!(factory(Some("8051"), None).is_some());
+        assert!(factory(Some("ARM:LE:32:v8"), None).is_some());
         assert!(factory(None, Some(40)).is_some());
         assert!(factory(Some("hexagn"), None).is_none());
         assert!(factory(None, Some(0xfffe)).is_none());

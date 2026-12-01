@@ -54,6 +54,10 @@ struct Parser {
     /// fixtures without an explicit `bits` field still encode
     /// correctly.
     bits: u32,
+    /// Fields of the `@module` whose items are being parsed: the file's
+    /// own, or inside a container's payload `@section`, that payload's
+    /// module fields (from the container's `build.parts`).
+    scope: Vec<crate::ast::Field>,
     /// Token indices of the statements being parsed, outermost first,
     /// so an unexpected end of input can say where it went wrong.
     open_stmts: Vec<usize>,
@@ -66,6 +70,7 @@ impl Parser {
             tokens,
             pos: 0,
             bits: 32,
+            scope: Vec::new(),
             open_stmts: Vec::new(),
         }
     }
@@ -159,16 +164,8 @@ impl Parser {
         // Cache `bits` so prologue/epilogue encoders downstream
         // pick the matching codec width without re-walking the
         // module fields per stmt.
-        for f in &module.fields {
-            if f.name == "bits" {
-                if let crate::ast::Value::Int(n) = &f.value
-                    && let Ok(n) = u32::try_from(*n)
-                {
-                    self.bits = n;
-                }
-                break;
-            }
-        }
+        self.bits = module_bits(&module.fields).unwrap_or(32);
+        self.scope.clone_from(&module.fields);
         let mut items = Vec::new();
         while self.peek().kind != TokenKind::Eof {
             items.push(self.parse_item()?);
@@ -595,9 +592,20 @@ impl Parser {
                 let addr = self.expect_int("section start address")?;
                 self.expect(&TokenKind::RParen, "`)` to close `@section`")?;
                 self.expect(&TokenKind::LBrace, "`{` to open section body")?;
+                // A container's payload section is parsed in the scope
+                // of the payload's own module.
+                let saved = container_part(&self.scope, &section_name).map(|fields| {
+                    let bits =
+                        std::mem::replace(&mut self.bits, module_bits(&fields).unwrap_or(32));
+                    (bits, std::mem::replace(&mut self.scope, fields))
+                });
                 let mut items = Vec::new();
                 while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
                     items.push(self.parse_item()?);
+                }
+                if let Some((bits, scope)) = saved {
+                    self.bits = bits;
+                    self.scope = scope;
                 }
                 self.expect(&TokenKind::RBrace, "`}` to close section body")?;
                 Ok(Item::Section {
@@ -2453,6 +2461,33 @@ fn ensure_head_bytes(
 /// 64-bit kinds use the `64-` prefix (e.g. `64-std`). For now,
 /// callers always use 32-bit since the structured-form codec is
 /// wired in only for x86-32 inputs.
+/// The `bits` field of a module.
+fn module_bits(fields: &[crate::ast::Field]) -> Option<u32> {
+    fields
+        .iter()
+        .find(|f| f.name == "bits")
+        .and_then(|f| match &f.value {
+            crate::ast::Value::Int(n) => u32::try_from(*n).ok(),
+            _ => None,
+        })
+}
+
+/// The module fields of payload `name` in a container module's
+/// `build.parts`.
+fn container_part(module: &[crate::ast::Field], name: &str) -> Option<Vec<crate::ast::Field>> {
+    use crate::ast::Value;
+    let block = |fields: &[crate::ast::Field], key: &str| {
+        fields
+            .iter()
+            .find(|f| f.name == key)
+            .and_then(|f| match &f.value {
+                Value::Block(b) => Some(b.clone()),
+                _ => None,
+            })
+    };
+    block(&block(&block(module, "build")?, "parts")?, name)
+}
+
 fn encode_prologue_bytes(_kind: &str, params: &crate::ast::PrologueParams, bits: u32) -> Vec<u8> {
     let cb = if bits == 64 {
         crate::arch::x86::CodecBits::Bits64

@@ -1,0 +1,498 @@
+//! Lower firmware containers — `.ud` files whose `@module.format` names
+//! a wrapper around other images (Intel HEX, S-records, gzip, …) — and
+//! [`lower_any`], which picks the backend for any `@module.format`.
+//!
+//! A container's payloads are `@section("name", addr) { … }` items,
+//! each paired with an entry `name: { …module fields… }` in the
+//! container's `build.parts` block: the section's items with those
+//! fields as their `@module` make a complete `.ud` file of their own
+//! (an ELF, a PE, a raw image, another container), lowered with
+//! [`lower_any`]. The container's own `build` fields then say how the
+//! payload bytes are wrapped.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+
+use crate::ast::{Field, Item, Module, UdFile, Value};
+use crate::format::text_records::{Case, eol_from_str};
+
+/// Why a `.ud` file didn't lower.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ContainerLowerError {
+    #[error("`@module.format` is missing")]
+    MissingFormat,
+    #[error("unsupported `@module.format` value {0:?}")]
+    UnknownFormat(String),
+    #[error("lower to {format}: {msg}")]
+    Format { format: String, msg: String },
+    #[error("{format} container: {msg}")]
+    Container { format: &'static str, msg: String },
+    #[error("part `{name}`: {source}")]
+    Part {
+        name: String,
+        #[source]
+        source: Box<ContainerLowerError>,
+    },
+}
+
+type Result<T, E = ContainerLowerError> = std::result::Result<T, E>;
+
+/// The `@module.format` values [`lower_any`] accepts.
+pub const FORMATS: &[&str] = &[
+    "elf", "pe", "ne", "macho", "wasm", "evm", "raw", "ihex", "srec", "titxt", "gzip",
+];
+
+/// Lower `file` with the backend its `@module.format` names.
+pub fn lower_any(file: &UdFile) -> Result<Vec<u8>> {
+    use crate::translate::compile as c;
+    let format = module_str(&file.module, "format").ok_or(ContainerLowerError::MissingFormat)?;
+    let wrap = |e: &dyn std::fmt::Display| ContainerLowerError::Format {
+        format: format.to_string(),
+        msg: e.to_string(),
+    };
+    match format {
+        "elf" => c::lower_to_elf(file).map_err(|e| wrap(&e)),
+        "pe" => c::lower_to_pe(file).map_err(|e| wrap(&e)),
+        "ne" => c::lower_to_ne(file).map_err(|e| wrap(&e)),
+        "macho" => c::lower_to_macho(file).map_err(|e| wrap(&e)),
+        "wasm" => c::lower_to_wasm(file).map_err(|e| wrap(&e)),
+        "evm" => c::lower_to_evm(file).map_err(|e| wrap(&e)),
+        "raw" => c::lower_to_raw(file).map_err(|e| wrap(&e)),
+        "ihex" => lower_ihex(file),
+        "srec" => lower_srec(file),
+        "titxt" => lower_titxt(file),
+        "gzip" => lower_gzip(file),
+        other => Err(ContainerLowerError::UnknownFormat(other.to_string())),
+    }
+}
+
+/// One lowered payload: its section name, address and bytes.
+#[derive(Debug, Clone)]
+pub struct Part {
+    pub name: String,
+    pub addr: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// Lower every `@section` of a container that `build.parts` describes,
+/// in source order.
+pub fn lower_parts(file: &UdFile, format: &'static str) -> Result<Vec<Part>> {
+    let build = Fields::build(&file.module, format)?;
+    let parts = build.block("parts")?;
+    let mut out = Vec::new();
+    for item in &file.items {
+        let Item::Section { name, addr, items } = item else {
+            continue;
+        };
+        let fields = parts.block(name)?;
+        let inner = UdFile {
+            module: Module {
+                fields: fields.0.to_vec(),
+            },
+            items: items.clone(),
+        };
+        let bytes = lower_any(&inner).map_err(|e| ContainerLowerError::Part {
+            name: name.clone(),
+            source: Box::new(e),
+        })?;
+        out.push(Part {
+            name: name.clone(),
+            addr: *addr,
+            bytes,
+        });
+    }
+    Ok(out)
+}
+
+/// Parts that hold bytes of the container itself (a stream kept as it
+/// is, padding after it) rather than payload.
+pub const BLOB_PARTS: &[&str] = &["deflate", "prefix", "trailer"];
+
+/// The payload parts of a container, as an address space: `read`
+/// finds a range inside one part.
+#[derive(Debug)]
+pub struct Memory<'a>(pub &'a [Part]);
+
+impl Memory<'_> {
+    /// The `len` bytes at `addr`, which must lie in one payload part.
+    #[must_use]
+    pub fn read(&self, addr: u64, len: u64) -> Option<&[u8]> {
+        self.0.iter().find_map(|p| {
+            if BLOB_PARTS.contains(&p.name.as_str()) {
+                return None;
+            }
+            let off = addr.checked_sub(p.addr)?;
+            let end = off.checked_add(len)?;
+            p.bytes
+                .get(usize::try_from(off).ok()?..usize::try_from(end).ok()?)
+        })
+    }
+
+    /// The part named `name`.
+    #[must_use]
+    pub fn part(&self, name: &str) -> Option<&[u8]> {
+        self.0
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.bytes.as_slice())
+    }
+}
+
+fn module_str<'a>(module: &'a Module, name: &str) -> Option<&'a str> {
+    module.fields.iter().find_map(|f| match &f.value {
+        Value::String(s) if f.name == name => Some(s.as_str()),
+        _ => None,
+    })
+}
+
+/// Typed lookups in a block of fields, with errors naming the
+/// container format.
+#[derive(Debug, Clone, Copy)]
+pub struct Fields<'a>(pub &'a [Field], pub &'static str);
+
+impl<'a> Fields<'a> {
+    /// The `build` block of `module`.
+    pub fn build(module: &'a Module, format: &'static str) -> Result<Self> {
+        Fields(&module.fields, format).block("build")
+    }
+
+    fn err(&self, msg: String) -> ContainerLowerError {
+        ContainerLowerError::Container {
+            format: self.1,
+            msg,
+        }
+    }
+
+    /// The value of field `name`, if present.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&'a Value> {
+        self.0.iter().find(|f| f.name == name).map(|f| &f.value)
+    }
+
+    pub fn int(&self, name: &str) -> Result<u64> {
+        match self.get(name) {
+            Some(Value::Int(n)) => Ok(*n),
+            Some(_) => Err(self.err(format!("`{name}` should be an integer"))),
+            None => Err(self.err(format!("missing field `{name}`"))),
+        }
+    }
+
+    /// An optional integer field.
+    pub fn opt_int(&self, name: &str) -> Result<Option<u64>> {
+        self.get(name).map(|_| self.int(name)).transpose()
+    }
+
+    /// An integer field that must fit `T`.
+    pub fn int_as<T: TryFrom<u64>>(&self, name: &str) -> Result<T> {
+        let n = self.int(name)?;
+        T::try_from(n).map_err(|_| self.err(format!("`{name}` = {n:#x} is out of range")))
+    }
+
+    pub fn str(&self, name: &str) -> Result<&'a str> {
+        match self.get(name) {
+            Some(Value::String(s)) => Ok(s),
+            Some(_) => Err(self.err(format!("`{name}` should be a string"))),
+            None => Err(self.err(format!("missing field `{name}`"))),
+        }
+    }
+
+    pub fn block(&self, name: &str) -> Result<Fields<'a>> {
+        match self.get(name) {
+            Some(Value::Block(b)) => Ok(Fields(b, self.1)),
+            Some(_) => Err(self.err(format!("`{name}` should be a block"))),
+            None => Err(self.err(format!("missing field `{name}`"))),
+        }
+    }
+
+    pub fn list(&self, name: &str) -> Result<&'a [Value]> {
+        match self.get(name) {
+            Some(Value::List(l)) => Ok(l),
+            Some(_) => Err(self.err(format!("`{name}` should be a list"))),
+            None => Err(self.err(format!("missing field `{name}`"))),
+        }
+    }
+
+    /// A list of byte values; empty when absent.
+    pub fn bytes(&self, name: &str) -> Result<Vec<u8>> {
+        let Some(_) = self.get(name) else {
+            return Ok(Vec::new());
+        };
+        self.list(name)?
+            .iter()
+            .map(|v| match v {
+                Value::Int(n) => u8::try_from(*n).ok(),
+                _ => None,
+            })
+            .collect::<Option<Vec<u8>>>()
+            .ok_or_else(|| self.err(format!("`{name}` should be a list of bytes")))
+    }
+
+    /// A field holding text (a string) or bytes (a list), if present.
+    pub fn text_or_bytes(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        match self.get(name) {
+            None => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.as_bytes().to_vec())),
+            Some(_) => self.bytes(name).map(Some),
+        }
+    }
+
+    /// A line-ending string field, or `default` when absent.
+    pub fn eol(&self, name: &str, default: &'static str) -> Result<&'static str> {
+        match self.get(name) {
+            None => Ok(default),
+            Some(_) => eol_from_str(self.str(name)?)
+                .ok_or_else(|| self.err(format!("`{name}` is not a line ending"))),
+        }
+    }
+
+    /// A hex-case field, or `default` when absent.
+    pub fn case(&self, name: &str, default: Case) -> Result<Case> {
+        match self.get(name) {
+            None => Ok(default),
+            Some(_) => Case::from_name(self.str(name)?)
+                .ok_or_else(|| self.err(format!("`{name}` should be \"upper\" or \"lower\""))),
+        }
+    }
+
+    /// Fields of the list element `v`, which must be a block.
+    pub fn entry(&self, v: &'a Value) -> Result<Fields<'a>> {
+        match v {
+            Value::Block(b) => Ok(Fields(b, self.1)),
+            _ => Err(self.err("list entries should be blocks".into())),
+        }
+    }
+
+    /// An error for this container.
+    #[must_use]
+    pub fn error(&self, msg: impl Into<String>) -> ContainerLowerError {
+        self.err(msg.into())
+    }
+}
+
+/// The `n` bytes at `addr` in `mem`, or an error naming the range.
+fn read_mem<'m>(mem: &'m Memory, f: &Fields, addr: u64, n: u64) -> Result<&'m [u8]> {
+    mem.read(addr, n)
+        .ok_or_else(|| f.error(format!("no payload covers {n:#x} bytes at {addr:#x}")))
+}
+
+fn lower_ihex(file: &UdFile) -> Result<Vec<u8>> {
+    use crate::format::ihex::{IhexFile, Record, checksum};
+    let parts = lower_parts(file, "ihex")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "ihex")?;
+    let case = b.case("case", Case::Upper)?;
+    let eol = b.eol("eol", "\r\n")?;
+    let mut records = Vec::new();
+    let mut base = 0u64;
+    for v in b.list("records")? {
+        let e = b.entry(v)?;
+        let case = e.case("case", case)?;
+        let eol = e.eol("eol", eol)?;
+        let rtype: u8 = e.opt_int("type")?.map_or(Ok(0), |_| e.int_as("type"))?;
+        let mut push = |addr: u16, data: Vec<u8>, base: u64| -> Result<()> {
+            let sum = match e.opt_int("checksum")? {
+                Some(_) => e.int_as("checksum")?,
+                None => checksum(rtype, addr, &data),
+            };
+            records.push(Record {
+                rtype,
+                addr,
+                data,
+                checksum: sum,
+                case,
+                eol,
+                base,
+            });
+            Ok(())
+        };
+        if e.get("data").is_some() {
+            push(e.int_as("addr")?, e.bytes("data")?, base)?;
+        } else {
+            // A run of data records: `count` records of `len` bytes
+            // from absolute address `addr` on.
+            let start = e.int("addr")?;
+            let len = e.int("len")?;
+            for i in 0..e.int("count")? {
+                let abs = start + i * len;
+                let off = abs
+                    .checked_sub(base)
+                    .and_then(|o| u16::try_from(o).ok())
+                    .ok_or_else(|| {
+                        e.error(format!("{abs:#x} is out of reach of base {base:#x}"))
+                    })?;
+                push(off, read_mem(&mem, &e, abs, len)?.to_vec(), base)?;
+            }
+        }
+        let last = records.last().expect("pushed");
+        base = last.next_base(base);
+    }
+    let ihex = IhexFile {
+        prefix: b.bytes("prefix")?,
+        records,
+        trailer: blob(&b, &mem, "trailer")?,
+    };
+    Ok(ihex.write_to_vec())
+}
+
+fn lower_srec(file: &UdFile) -> Result<Vec<u8>> {
+    use crate::format::srec::{Record, SrecFile, checksum};
+    let parts = lower_parts(file, "srec")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "srec")?;
+    let case = b.case("case", Case::Upper)?;
+    let eol = b.eol("eol", "\r\n")?;
+    let mut records = Vec::new();
+    for v in b.list("records")? {
+        let e = b.entry(v)?;
+        let case = e.case("case", case)?;
+        let eol = e.eol("eol", eol)?;
+        let rtype: u8 = e.int_as("type")?;
+        let mut push = |addr: u64, data: Vec<u8>| -> Result<()> {
+            let width = crate::format::srec::addr_width(rtype);
+            let length = u8::try_from(data.len() + width + 1)
+                .map_err(|_| e.error("record longer than 255 bytes"))?;
+            let sum = match e.opt_int("checksum")? {
+                Some(_) => e.int_as("checksum")?,
+                None => checksum(length, addr, width, &data),
+            };
+            records.push(Record {
+                rtype,
+                length,
+                addr,
+                data,
+                checksum: sum,
+                case,
+                eol,
+            });
+            Ok(())
+        };
+        if e.get("data").is_some() {
+            push(e.int("addr")?, e.bytes("data")?)?;
+        } else {
+            let start = e.int("addr")?;
+            let len = e.int("len")?;
+            for i in 0..e.int("count")? {
+                let abs = start + i * len;
+                push(abs, read_mem(&mem, &e, abs, len)?.to_vec())?;
+            }
+        }
+    }
+    let srec = SrecFile {
+        prefix: b.bytes("prefix")?,
+        records,
+        trailer: blob(&b, &mem, "trailer")?,
+    };
+    Ok(srec.write_to_vec())
+}
+
+fn lower_titxt(file: &UdFile) -> Result<Vec<u8>> {
+    use crate::format::titxt::{Line, TiTxtFile};
+    let parts = lower_parts(file, "titxt")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "titxt")?;
+    let case = b.case("case", Case::Upper)?;
+    let eol = b.eol("eol", "\r\n")?;
+    let sep = b.str("separator")?.to_string();
+    let tail = b.str("line_tail")?.to_string();
+    let mut lines = Vec::new();
+    for v in b.list("lines")? {
+        let e = b.entry(v)?;
+        let case = e.case("case", case)?;
+        let eol = e.eol("eol", eol)?;
+        if e.get("text").is_some() {
+            lines.push(Line::Other {
+                text: e.str("text")?.as_bytes().to_vec(),
+                eol,
+            });
+        } else if e.get("origin").is_some() {
+            lines.push(Line::Origin {
+                addr: e.int("origin")?,
+                digits: e.int_as("digits")?,
+                case,
+                eol,
+            });
+        } else {
+            let start = e.int("addr")?;
+            let len = e.int("len")?;
+            let sep = e
+                .get("separator")
+                .map_or(Ok(sep.as_str()), |_| e.str("separator"))?;
+            let tail = e
+                .get("line_tail")
+                .map_or(Ok(tail.as_str()), |_| e.str("line_tail"))?;
+            for i in 0..e.int("count")? {
+                let abs = start + i * len;
+                lines.push(Line::Data {
+                    data: read_mem(&mem, &e, abs, len)?.to_vec(),
+                    sep: sep.as_bytes().to_vec(),
+                    tail: tail.as_bytes().to_vec(),
+                    case,
+                    eol,
+                });
+            }
+        }
+    }
+    let ti = TiTxtFile {
+        prefix: b.bytes("prefix")?,
+        lines,
+        trailer: blob(&b, &mem, "trailer")?,
+    };
+    Ok(ti.write_to_vec())
+}
+
+fn lower_gzip(file: &UdFile) -> Result<Vec<u8>> {
+    use crate::format::gzip;
+    let parts = lower_parts(file, "gzip")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "gzip")?;
+    let payload = mem
+        .part("payload")
+        .ok_or_else(|| b.error("no `payload` section"))?;
+    let header = gzip::Header {
+        flags: b.int_as("flags")?,
+        mtime: b.int_as("mtime")?,
+        xfl: b.int_as("xfl")?,
+        os: b.int_as("os")?,
+        extra: b.text_or_bytes("extra")?,
+        name: b.text_or_bytes("name")?,
+        comment: b.text_or_bytes("comment")?,
+        hcrc: b.opt_int("hcrc")?.map(|_| b.int_as("hcrc")).transpose()?,
+    };
+    // The original deflate stream, kept as bytes, is used while it
+    // still inflates to the payload; an edited payload is stored
+    // uncompressed instead, with its CRC and size recomputed.
+    let pinned = mem
+        .part("deflate")
+        .filter(|s| gzip::inflate(s).is_some_and(|(out, used)| out == payload && used == s.len()));
+    let (stream, crc, isize) = match pinned {
+        Some(s) => (s.to_vec(), b.int_as("crc32")?, b.int_as("isize")?),
+        None => (
+            gzip::deflate_stored(payload),
+            gzip::crc32(payload),
+            payload.len() as u32,
+        ),
+    };
+    let gz = gzip::GzipFile {
+        header_len: 0,
+        header,
+        stream,
+        payload: Vec::new(),
+        crc32: crc,
+        isize,
+        trailer: blob(&b, &mem, "trailer")?,
+    };
+    Ok(gz.write_to_vec())
+}
+
+/// Bytes kept as field `name` (a list of bytes) or, when larger, as
+/// the part of the same name; empty when neither is there.
+pub fn blob(b: &Fields, mem: &Memory, name: &str) -> Result<Vec<u8>> {
+    if b.get(name).is_some() {
+        return b.bytes(name);
+    }
+    Ok(mem.part(name).map(<[u8]>::to_vec).unwrap_or_default())
+}

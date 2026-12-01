@@ -83,6 +83,11 @@ fn decompile_auto(bytes: &[u8]) -> Result<String, JsError> {
     {
         return Ok(decompile_as_evm(bytes, false));
     }
+    if crate::translate::decompile::container::looks_like_container(bytes)
+        && let Some(ast) = crate::translate::decompile::decompile_container(bytes, None)
+    {
+        return Ok(crate::ast::emit(&ast));
+    }
     // Nothing recognised it: opaque bytes, which always round-trip.
     // Pick "raw-6502" explicitly for a 6502 image.
     Ok(crate::translate::decompile::decompile_raw_opaque_to_text(
@@ -169,6 +174,11 @@ pub fn compile(source: &str) -> Result<Vec<u8>, JsError> {
             .map_err(|e| JsError::new(&with_warnings(&format!("lower to EVM: {e}"), &warnings))),
         "raw" => crate::translate::compile::lower_to_raw(&ast)
             .map_err(|e| JsError::new(&with_warnings(&format!("lower to raw: {e}"), &warnings))),
+        // Firmware containers (Intel HEX, S-records, gzip, …).
+        container if crate::translate::compile::lower_container::FORMATS.contains(&container) => {
+            crate::translate::compile::lower_any(&ast)
+                .map_err(|e| JsError::new(&with_warnings(&e.to_string(), &warnings)))
+        }
         other => Err(JsError::new(&format!(
             "unsupported `@module.format` value {other:?} (expected \"elf\", \"pe\", \"macho\", \"wasm\", \"evm\", or \"raw\")"
         ))),

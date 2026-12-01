@@ -35,6 +35,7 @@ mod bpf_args_ssa;
 mod bpf_ssa;
 mod build_function;
 mod build_module;
+pub mod container;
 mod data_lookup;
 pub mod evm;
 pub(crate) mod evm_cfg;
@@ -55,6 +56,7 @@ mod stack_slots;
 pub mod wasm;
 mod wasm_disasm;
 
+pub use container::decompile_container;
 pub use data_lookup::DataLookup;
 pub use evm::{decompile_evm, decompile_evm_to_text};
 pub use macho::{decompile_macho, decompile_macho_to_text};

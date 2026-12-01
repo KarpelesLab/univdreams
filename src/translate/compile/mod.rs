@@ -17,6 +17,7 @@ mod evm_emit;
 mod evm_expr;
 pub(crate) mod lexer;
 mod lower;
+pub mod lower_container;
 mod lower_elf;
 mod lower_evm;
 mod lower_macho;
@@ -35,6 +36,7 @@ pub use lower::{
     LowerError, LoweredFunction, LoweredSection, lower_function_bytes, lower_function_bytes_at,
     lower_functions, lower_section_bytes, lower_sections,
 };
+pub use lower_container::{ContainerLowerError, lower_any};
 pub use lower_elf::{ElfLowerError, build_elf64, lower_to_elf};
 pub use lower_evm::{EvmLowerError, lower_to_evm};
 pub use lower_macho::{MachoLowerError, lower_to_macho};

@@ -15,6 +15,9 @@
 //! * [`raw`] — headerless flat images, e.g. 6502 ROMs
 //!   (`RawImage`).
 //! * [`wasm`] — WebAssembly modules (`WasmFile`).
+//! * Firmware containers: [`ihex`] (Intel HEX), [`srec`] (Motorola
+//!   S-records), [`titxt`] (TI-TXT), [`gzip`] (gzip members and
+//!   inflate).
 //!
 //! These were four separate crates (`ud-format-elf`,
 //! `-pe`, `-macho`, `-raw`); they were merged because they
@@ -24,9 +27,14 @@
 
 pub mod elf;
 pub mod evm;
+pub mod gzip;
+pub mod ihex;
 pub mod macho;
 pub mod ne;
 pub mod pe;
 pub mod raw;
 pub mod solana;
+pub mod srec;
+pub mod text_records;
+pub mod titxt;
 pub mod wasm;

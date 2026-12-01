@@ -1013,7 +1013,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 || univdreams::format::ne::is_ne(&bytes)
                 || univdreams::format::pe::is_pe(&bytes)
                 || univdreams::format::macho::is_macho64(&bytes)
-                || univdreams::format::wasm::is_wasm(&bytes);
+                || univdreams::format::wasm::is_wasm(&bytes)
+                || univdreams::translate::decompile::container::looks_like_container(&bytes);
             let source = if let Some(arch) = arch.as_deref().filter(|_| !container) {
                 headerless(&bytes, arch)?
             } else if univdreams::format::elf::is_elf64_le(&bytes) {
@@ -1084,6 +1085,23 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 let wasm = univdreams::format::wasm::WasmFile::parse(&bytes)
                     .with_context(|| format!("parse {} as WASM", input.display()))?;
                 univdreams::translate::decompile::decompile_wasm_to_text(&wasm)
+            } else if let Some(ast) =
+                univdreams::translate::decompile::container::looks_like_container(&bytes)
+                    .then(|| {
+                        univdreams::translate::decompile::decompile_container(
+                            &bytes,
+                            arch.as_deref(),
+                        )
+                    })
+                    .flatten()
+            {
+                // Intel HEX, S-records, gzip, …: the container's layout
+                // with each payload decompiled on its own.
+                univdreams::ast::emit(&ast)
+            } else if arch.is_some() {
+                // `--arch` was given for something that only looked
+                // like a container.
+                headerless(&bytes, arch.as_deref().unwrap_or("unknown"))?
             } else if univdreams::format::evm::looks_like_evm(&bytes) {
                 // Headerless: after the magic-number formats, before
                 // the permissive 6502 heuristic.
@@ -1167,6 +1185,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     .with_context(|| format!("lower {} to EVM bytecode", input.display()))?,
                 "raw" => univdreams::translate::compile::lower_to_raw(&ast)
                     .with_context(|| format!("lower {} to raw", input.display()))?,
+                container
+                    if univdreams::translate::compile::lower_container::FORMATS
+                        .contains(&container) =>
+                {
+                    univdreams::translate::compile::lower_any(&ast)
+                        .with_context(|| format!("lower {} to {container}", input.display()))?
+                }
                 other => anyhow::bail!(
                     "unsupported `@module.format` value {other:?} (expected \"elf\", \"pe\", \"ne\", \"macho\", \"wasm\", \"evm\", or \"raw\")"
                 ),
