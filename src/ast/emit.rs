@@ -60,12 +60,7 @@ fn emit_item_indented(out: &mut String, item: &Item, depth: usize) {
 fn emit_raw(out: &mut String, addr: u64, bytes: &[u8], depth: usize) {
     let indent = " ".repeat(depth * 4);
     write!(out, "{indent}@raw(0x{addr:x}, [").unwrap();
-    for (i, b) in bytes.iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
-        }
-        write!(out, "0x{b:02x}").unwrap();
-    }
+    emit_byte_list(out, bytes);
     writeln!(out, "])").unwrap();
 }
 
@@ -114,12 +109,7 @@ fn emit_notes(out: &mut String, addr: u64, entries: &[crate::ast::NoteEntry], de
         out.push_str(&quote_string(&e.name));
         out.push_str(",\n");
         write!(out, "{kv}desc: [").unwrap();
-        for (i, b) in e.desc.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            write!(out, "0x{b:02x}").unwrap();
-        }
+        emit_byte_list(out, &e.desc);
         out.push_str("],\n");
         writeln!(out, "{inner}}},").unwrap();
     }
@@ -881,12 +871,27 @@ fn jcc_cond_name_for_emit(cond_code: u8) -> &'static str {
     }
 }
 
+/// `0x12, 0x34, …`: six bytes of text per byte, written without
+/// `fmt` (a raw image is hundreds of millions of them).
 fn emit_byte_list(out: &mut String, bytes: &[u8]) {
-    for (i, b) in bytes.iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.reserve(bytes.len() * 6);
+    let mut buf = Vec::with_capacity(bytes.len().min(1 << 16) * 6);
+    for (n, chunk) in bytes.chunks(1 << 16).enumerate() {
+        buf.clear();
+        for (i, &b) in chunk.iter().enumerate() {
+            if n > 0 || i > 0 {
+                buf.extend_from_slice(b", ");
+            }
+            buf.extend_from_slice(&[
+                b'0',
+                b'x',
+                HEX[usize::from(b >> 4)],
+                HEX[usize::from(b & 15)],
+            ]);
         }
-        write!(out, "0x{b:02x}").unwrap();
+        // Only ASCII was written.
+        out.push_str(std::str::from_utf8(&buf).expect("ASCII"));
     }
 }
 
