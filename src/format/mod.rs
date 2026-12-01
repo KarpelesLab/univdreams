@@ -24,6 +24,8 @@
 //!   sections), matching EDK2's compressors byte for byte.
 //! * [`lzma`] — LZMA ".lzma alone" streams: decoding, an encoder
 //!   matching EDK2's `LzmaCompress`, and the x86 BCJ filter.
+//! * [`xz`] — xz files: exact structure and a decoder (LZMA2, delta
+//!   and BCJ filters, CRC32/CRC64/SHA-256 checks).
 //!
 //! These were four separate crates (`ud-format-elf`,
 //! `-pe`, `-macho`, `-raw`); they were merged because they
@@ -51,3 +53,4 @@ pub mod titxt;
 pub mod uefi;
 pub mod uimage;
 pub mod wasm;
+pub mod xz;

@@ -92,7 +92,7 @@ const REP_NEXT: [u8; NUM_STATES] = [8, 8, 8, 8, 8, 8, 8, 11, 11, 11, 11, 11];
 const SHORT_REP_NEXT: [u8; NUM_STATES] = [9, 9, 9, 9, 9, 9, 9, 11, 11, 11, 11, 11];
 
 /// Output cap for [`decode_alone`].
-const MAX_OUTPUT: usize = 1 << 30;
+pub(crate) const MAX_OUTPUT: usize = 1 << 30;
 
 fn len_to_pos_state(len: u32) -> usize {
     if len < NUM_LEN_TO_POS_STATES as u32 + 1 {
@@ -117,7 +117,7 @@ fn pos_slot(dist: u32) -> u32 {
 // ---------------------------------------------------------------------
 
 #[derive(Clone)]
-struct RangeDec<'a> {
+pub(crate) struct RangeDec<'a> {
     data: &'a [u8],
     pos: usize,
     range: u32,
@@ -270,6 +270,207 @@ impl DecProbs {
     }
 }
 
+impl<'a> RangeDec<'a> {
+    /// Starts range decoding `data`, whose first byte must be 0.
+    pub(crate) fn new(data: &'a [u8]) -> Option<Self> {
+        if *data.first()? != 0 {
+            return None;
+        }
+        let mut code = 0u32;
+        for &b in data.get(1..5)? {
+            code = (code << 8) | u32::from(b);
+        }
+        Some(RangeDec {
+            data,
+            pos: 5,
+            range: u32::MAX,
+            code,
+        })
+    }
+
+    /// Bytes of the input read so far.
+    pub(crate) fn pos(&self) -> usize {
+        self.pos
+    }
+
+    /// Whether the code is 0, as at the end of a cleanly flushed stream.
+    pub(crate) fn is_finished(&self) -> bool {
+        self.code == 0
+    }
+}
+
+/// LZMA decoding state (probabilities, state, reps), resumable across
+/// LZMA2 chunks.
+#[derive(Clone)]
+pub(crate) struct LzmaDec {
+    lc: u32,
+    lp: u32,
+    pb: u32,
+    lit: Vec<u16>,
+    p: DecProbs,
+    state: usize,
+    reps: [u32; NUM_REPS],
+}
+
+impl LzmaDec {
+    /// A decoder for `lc` ≤ 8, `lp` ≤ 4, `pb` ≤ 4.
+    pub(crate) fn new(lc: u32, lp: u32, pb: u32) -> Self {
+        LzmaDec {
+            lc,
+            lp,
+            pb,
+            lit: vec![PROB_INIT; 0x300usize << (lc + lp)],
+            p: DecProbs::new(),
+            state: 0,
+            reps: [0; NUM_REPS],
+        }
+    }
+
+    /// Resets the probabilities, state and reps.
+    pub(crate) fn reset(&mut self) {
+        self.lit.fill(PROB_INIT);
+        self.p = DecProbs::new();
+        self.state = 0;
+        self.reps = [0; NUM_REPS];
+    }
+
+    /// Decodes into `out` until it holds `limit` bytes (`Some(false)`) or
+    /// an end marker is read (`Some(true)`). The dictionary is `out[base..]`
+    /// (positions count from `base`), at most `max_dist` bytes back.
+    pub(crate) fn run(
+        &mut self,
+        rc: &mut RangeDec,
+        out: &mut Vec<u8>,
+        base: usize,
+        limit: usize,
+        max_dist: usize,
+    ) -> Option<bool> {
+        let lc = self.lc;
+        let lp_mask = (1usize << self.lp) - 1;
+        let pb_mask = (1usize << self.pb) - 1;
+        let p = &mut self.p;
+        let lit = &mut self.lit[..];
+        let mut state = self.state;
+        let mut reps = self.reps;
+        let mut eos = false;
+        while out.len() < limit {
+            let pos = out.len() - base;
+            let pos_state = pos & pb_mask;
+            if rc.bit(&mut p.is_match[state][pos_state])? == 0 {
+                let prev = if pos == 0 {
+                    0
+                } else {
+                    u32::from(out[out.len() - 1])
+                };
+                let lb = (((pos & lp_mask) << lc) + (prev >> (8 - lc)) as usize) * 0x300;
+                let probs = &mut lit[lb..lb + 0x300];
+                let mut sym = 1u32;
+                if state >= 7 {
+                    if reps[0] as usize >= pos {
+                        return None;
+                    }
+                    let mut match_byte = u32::from(out[out.len() - reps[0] as usize - 1]);
+                    loop {
+                        match_byte <<= 1;
+                        let mbit = match_byte & 0x100;
+                        let b = rc.bit(&mut probs[(0x100 + mbit + sym) as usize])?;
+                        sym = (sym << 1) | b;
+                        if sym >= 0x100 || (b << 8) != mbit {
+                            break;
+                        }
+                    }
+                }
+                while sym < 0x100 {
+                    sym = (sym << 1) | rc.bit(&mut probs[sym as usize])?;
+                }
+                out.push(sym as u8);
+                state = LIT_NEXT[state] as usize;
+                continue;
+            }
+            let len;
+            if rc.bit(&mut p.is_rep[state])? == 1 {
+                if pos == 0 {
+                    return None;
+                }
+                if rc.bit(&mut p.is_rep_g0[state])? == 0 {
+                    if rc.bit(&mut p.is_rep0_long[state][pos_state])? == 0 {
+                        let d = reps[0] as usize + 1;
+                        if d > pos || d > max_dist {
+                            return None;
+                        }
+                        state = SHORT_REP_NEXT[state] as usize;
+                        out.push(out[out.len() - d]);
+                        continue;
+                    }
+                } else {
+                    let dist;
+                    if rc.bit(&mut p.is_rep_g1[state])? == 0 {
+                        dist = reps[1];
+                    } else {
+                        if rc.bit(&mut p.is_rep_g2[state])? == 0 {
+                            dist = reps[2];
+                        } else {
+                            dist = reps[3];
+                            reps[3] = reps[2];
+                        }
+                        reps[2] = reps[1];
+                    }
+                    reps[1] = reps[0];
+                    reps[0] = dist;
+                }
+                len = p.rep_len.decode(rc, pos_state)?;
+                state = REP_NEXT[state] as usize;
+            } else {
+                len = p.len.decode(rc, pos_state)?;
+                state = MATCH_NEXT[state] as usize;
+                let dist = p.distance(rc, len)?;
+                if dist == u32::MAX {
+                    eos = true;
+                    break;
+                }
+                reps = [dist, reps[0], reps[1], reps[2]];
+            }
+            let dist = reps[0] as usize + 1;
+            if dist > pos || dist > max_dist {
+                return None;
+            }
+            let len = (len + MATCH_LEN_MIN) as usize;
+            if out.len() + len > limit {
+                return None;
+            }
+            let start = out.len() - dist;
+            if dist >= len {
+                out.extend_from_within(start..start + len);
+            } else {
+                for i in 0..len {
+                    out.push(out[start + i]);
+                }
+            }
+        }
+        self.state = state;
+        self.reps = reps;
+        Some(eos)
+    }
+
+    /// Whether an end marker comes next at dictionary position `pos`; if
+    /// so `rc` is moved past it.
+    pub(crate) fn end_marker_follows(&self, rc: &mut RangeDec, pos: usize) -> bool {
+        let mut rc2 = rc.clone();
+        let mut p = self.p.clone();
+        let ps = pos & ((1usize << self.pb) - 1);
+        let marker = rc2.bit(&mut p.is_match[self.state][ps]) == Some(1)
+            && rc2.bit(&mut p.is_rep[self.state]) == Some(0)
+            && p.len
+                .decode(&mut rc2, ps)
+                .and_then(|l| p.distance(&mut rc2, l))
+                == Some(u32::MAX);
+        if marker {
+            *rc = rc2;
+        }
+        marker
+    }
+}
+
 /// Decode an .lzma-alone stream at the start of `data`: (props, output,
 /// bytes consumed).
 ///
@@ -300,136 +501,30 @@ pub fn decode_alone(data: &[u8]) -> Option<(Props, Vec<u8>, usize)> {
         }
         Some(n)
     };
-
-    let mut rc = RangeDec {
-        data,
-        pos: 13,
-        range: u32::MAX,
-        code: 0,
-    };
-    if *data.get(13)? != 0 {
+    let mut rc = RangeDec::new(&data[13..])?;
+    let mut dec = LzmaDec::new(
+        u32::from(props.lc),
+        u32::from(props.lp),
+        u32::from(props.pb),
+    );
+    // Grow as needed instead of trusting the header for the whole size.
+    let mut out = Vec::with_capacity(known.unwrap_or(0).min(data.len() * 8 + 4096));
+    let eos = dec.run(
+        &mut rc,
+        &mut out,
+        0,
+        known.unwrap_or(MAX_OUTPUT),
+        usize::MAX,
+    )?;
+    if eos {
+        // A marker before the declared size.
+        if known.is_some() {
+            return None;
+        }
+    } else if !dec.end_marker_follows(&mut rc, out.len()) && known.is_none() {
         return None;
     }
-    rc.pos = 14;
-    for _ in 0..4 {
-        rc.code = (rc.code << 8) | u32::from(*data.get(rc.pos)?);
-        rc.pos += 1;
-    }
-
-    let lc = u32::from(props.lc);
-    let lp_mask = (1usize << props.lp) - 1;
-    let pb_mask = (1usize << props.pb) - 1;
-    let mut lit = vec![PROB_INIT; 0x300usize << (props.lc + props.lp)];
-    let mut p = DecProbs::new();
-    // Grow as needed instead of trusting the header for the whole size.
-    let mut out: Vec<u8> = Vec::with_capacity(known.unwrap_or(0).min(data.len() * 8 + 4096));
-    let mut state = 0usize;
-    let mut reps = [0u32; NUM_REPS];
-
-    loop {
-        if let Some(n) = known {
-            if out.len() == n {
-                // An end marker may follow the last byte.
-                let mut rc2 = rc.clone();
-                let mut p2 = p.clone();
-                let ps = out.len() & pb_mask;
-                let marker = rc2.bit(&mut p2.is_match[state][ps]) == Some(1)
-                    && rc2.bit(&mut p2.is_rep[state]) == Some(0)
-                    && p2
-                        .len
-                        .decode(&mut rc2, ps)
-                        .and_then(|l| p2.distance(&mut rc2, l))
-                        == Some(u32::MAX);
-                if marker {
-                    rc.pos = rc2.pos;
-                }
-                break;
-            }
-        } else if out.len() > MAX_OUTPUT {
-            return None;
-        }
-        let pos_state = out.len() & pb_mask;
-        if rc.bit(&mut p.is_match[state][pos_state])? == 0 {
-            let prev = out.last().copied().map_or(0, u32::from);
-            let base = (((out.len() & lp_mask) << lc) + (prev >> (8 - lc)) as usize) * 0x300;
-            let probs = &mut lit[base..base + 0x300];
-            let mut sym = 1u32;
-            if state >= 7 {
-                let mut match_byte = u32::from(out[out.len() - reps[0] as usize - 1]);
-                loop {
-                    match_byte <<= 1;
-                    let mbit = match_byte & 0x100;
-                    let b = rc.bit(&mut probs[(0x100 + mbit + sym) as usize])?;
-                    sym = (sym << 1) | b;
-                    if sym >= 0x100 || (b << 8) != mbit {
-                        break;
-                    }
-                }
-            }
-            while sym < 0x100 {
-                sym = (sym << 1) | rc.bit(&mut probs[sym as usize])?;
-            }
-            out.push(sym as u8);
-            state = LIT_NEXT[state] as usize;
-            continue;
-        }
-        let len;
-        if rc.bit(&mut p.is_rep[state])? == 1 {
-            if out.is_empty() {
-                return None;
-            }
-            if rc.bit(&mut p.is_rep_g0[state])? == 0 {
-                if rc.bit(&mut p.is_rep0_long[state][pos_state])? == 0 {
-                    state = SHORT_REP_NEXT[state] as usize;
-                    out.push(out[out.len() - reps[0] as usize - 1]);
-                    continue;
-                }
-            } else {
-                let dist;
-                if rc.bit(&mut p.is_rep_g1[state])? == 0 {
-                    dist = reps[1];
-                } else {
-                    if rc.bit(&mut p.is_rep_g2[state])? == 0 {
-                        dist = reps[2];
-                    } else {
-                        dist = reps[3];
-                        reps[3] = reps[2];
-                    }
-                    reps[2] = reps[1];
-                }
-                reps[1] = reps[0];
-                reps[0] = dist;
-            }
-            len = p.rep_len.decode(&mut rc, pos_state)?;
-            state = REP_NEXT[state] as usize;
-        } else {
-            len = p.len.decode(&mut rc, pos_state)?;
-            state = MATCH_NEXT[state] as usize;
-            let dist = p.distance(&mut rc, len)?;
-            if dist == u32::MAX {
-                // End marker: only where the size is unknown (a
-                // known-size stream's marker is read above).
-                if known.is_some() {
-                    return None;
-                }
-                break;
-            }
-            reps = [dist, reps[0], reps[1], reps[2]];
-        }
-        let dist = reps[0] as usize + 1;
-        if dist > out.len() {
-            return None;
-        }
-        let len = (len + MATCH_LEN_MIN) as usize;
-        if known.is_some_and(|n| out.len() + len > n) {
-            return None;
-        }
-        let start = out.len() - dist;
-        for i in 0..len {
-            out.push(out[start + i]);
-        }
-    }
-    Some((props, out, rc.pos))
+    Some((props, out, 13 + rc.pos()))
 }
 
 // ---------------------------------------------------------------------
@@ -2014,6 +2109,12 @@ pub fn encode_alone(data: &[u8], props: &Props) -> Vec<u8> {
 /// decoding, state starting at 0, ip 0 — EDK2's `LzmaF86Compress`
 /// applies it before LZMA.
 pub fn x86_convert(data: &mut [u8], encoding: bool) {
+    x86_convert_at(data, 0, encoding);
+}
+
+/// [`x86_convert`] for data starting at address `start` (xz's BCJ
+/// start offset).
+pub(crate) fn x86_convert_at(data: &mut [u8], start: u32, encoding: bool) {
     fn test_ms_byte(b: u8) -> bool {
         b.wrapping_add(1) & 0xFE == 0
     }
@@ -2021,7 +2122,7 @@ pub fn x86_convert(data: &mut [u8], encoding: bool) {
         return;
     }
     let size = data.len() - 4;
-    let ip: u32 = 5;
+    let ip: u32 = start.wrapping_add(5);
     let mut pos = 0usize;
     let mut mask = 0u32;
     loop {
