@@ -24,6 +24,7 @@ mod cbfs;
 mod firmware;
 mod fmap;
 mod uefi;
+mod vw;
 
 /// Why a `.ud` file didn't lower.
 #[derive(Debug, thiserror::Error)]
@@ -79,6 +80,9 @@ pub const FORMATS: &[&str] = &[
     "cbfs",
     "zip",
     "pci_rom",
+    "frf",
+    "odx",
+    "sgo",
 ];
 
 /// Lower `file` with the backend its `@module.format` names.
@@ -120,6 +124,9 @@ const CONTAINERS: &[&str] = &[
     "cbfs",
     "zip",
     "pci_rom",
+    "frf",
+    "odx",
+    "sgo",
 ];
 
 /// [`lower_any`] taking `file`: a container's sections are moved into
@@ -151,6 +158,9 @@ pub fn lower_any_owned(file: UdFile) -> Result<Vec<u8>> {
         "cbfs" => cbfs::lower_cbfs(file),
         "zip" => archive::lower_zip(file),
         "pci_rom" => firmware::lower_pci_rom(file),
+        "frf" => vw::lower_frf(file),
+        "odx" => vw::lower_odx(file),
+        "sgo" => vw::lower_sgo(file),
         _ => {
             let format = format.to_string();
             lower_leaf(&file, &format)

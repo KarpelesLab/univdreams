@@ -47,6 +47,7 @@ mod cbfs;
 mod firmware;
 mod fmap;
 mod uefi;
+mod vw;
 
 /// Containers nested deeper than this are kept as bytes.
 const MAX_DEPTH: usize = 8;
@@ -84,6 +85,9 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
         || bytes.starts_with(crate::format::cbfs::MAGIC)
         || bytes.starts_with(&crate::format::zip::LOCAL_SIG)
         || crate::format::optionrom::images(bytes).is_some()
+        || crate::format::vw::is_frf(bytes)
+        || bytes.starts_with(crate::format::vw::SGO_MAGIC)
+        || crate::format::vw::is_odx(bytes)
 }
 
 /// A UEFI capsule, firmware volume, or flash image holding one.
@@ -231,6 +235,8 @@ const FORMATS: &[(&str, ParseFn)] = &[
     ("uefi_capsule", uefi::capsule),
     ("uefi_fv", uefi::volume),
     ("cbfs", cbfs::cbfs),
+    ("sgo", vw::sgo),
+    ("odx", vw::odx),
     ("zip", archive::zip),
     ("pci_rom", firmware::pci_rom),
     ("gzip", gzip),
@@ -251,6 +257,7 @@ const FORMATS: &[(&str, ParseFn)] = &[
     ("lzma", firmware::lzma),
     ("fmap", fmap::fmap),
     ("uefi_image", uefi::image),
+    ("frf", vw::frf),
 ];
 
 /// The container `bytes` parse as, with each payload decompiled, not

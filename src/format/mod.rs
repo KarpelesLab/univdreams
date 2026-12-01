@@ -33,6 +33,8 @@
 //!   reference bzip2 1.0 (`bzip2 -1` … `-9`) byte for byte.
 //! * [`lzma`] — LZMA ".lzma alone" streams: decoding, an encoder
 //!   matching EDK2's `LzmaCompress`, and the x86 BCJ filter.
+//! * [`vw`] — Volkswagen group flash files: ODIS FRF archives, ODX
+//!   flash containers and SGO images.
 //! * [`xz`] — xz files: exact structure and a decoder (LZMA2, delta
 //!   and BCJ filters, CRC32/CRC64/SHA-256 checks).
 //!
@@ -73,6 +75,7 @@ pub mod trx;
 pub mod uefi;
 pub mod uf2;
 pub mod uimage;
+pub mod vw;
 pub mod wasm;
 pub mod xz;
 pub mod zip;

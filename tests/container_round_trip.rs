@@ -938,3 +938,98 @@ fn zip_entries_and_streams() {
     assert!(again.contains("level: 0x6"), "{again}");
     assert!(!again.contains("crc"), "{again}");
 }
+
+/// An ODX flash container with a plain flash block and an encrypted
+/// one, each `count` bytes.
+fn odx_text(count: usize) -> String {
+    let block = |name: &str, method: &str, byte: u8| {
+        format!(
+            "    <FLASHDATA ID=\"E.{name}\">\n\
+             \x20     <SHORT-NAME>{name}</SHORT-NAME>\n\
+             \x20     <ENCRYPT-COMPRESS-METHOD TYPE=\"A_BYTEFIELD\">{method}</ENCRYPT-COMPRESS-METHOD>\n\
+             \x20     <DATA>{}</DATA>\n    </FLASHDATA>\n",
+            format!("{byte:02X}").repeat(count)
+        )
+    };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ODX MODEL-VERSION=\"2.0.1\">\n\
+         \x20 <FLASHDATAS>\n{}{}  </FLASHDATAS>\n</ODX>\n",
+        block("FD_1", "00", 0x74),
+        block("FD_2", "AA", 0x5A),
+    )
+}
+
+/// VW/Audi FRF: the ODIS cipher over a ZIP of an ODX flash container,
+/// whose flash blocks are parts — a plain one decompiled as code.
+#[test]
+fn frf_archive_odx_flash_blocks() {
+    use univdreams::format::gzip::Deflater;
+    use univdreams::format::vw::frf_crypt;
+    let odx = odx_text(48);
+    let entries: Vec<ZipEntry> = vec![(
+        "FL_TEST_0001.odx",
+        8,
+        2,
+        odx.as_bytes(),
+        Deflater::Zlib(9).deflate(odx.as_bytes()),
+        false,
+    )];
+    let frf = frf_crypt(&zip_archive(&entries, b""));
+    let ast = round_trip(&frf, "frf", Some("8051"));
+    let out = univdreams::ast::emit(&ast);
+    for want in [
+        "format: \"zip\"",
+        "format: \"odx\"",
+        "data: \"FD_1\"",
+        "data: \"FD_2\"",
+        "<SHORT-NAME>FD_2</SHORT-NAME>",
+    ] {
+        assert!(out.contains(want), "{want} missing:\n{out}");
+    }
+    // The plain block is code, the encrypted one bytes.
+    assert!(out.contains("@asm(\"MOV A,#0x74\""), "{out}");
+    let odx_only = round_trip(odx.as_bytes(), "odx", None);
+    assert!(univdreams::ast::emit(&odx_only).contains("layout: ["));
+}
+
+/// VW ODIS SGO: header, records, and data blocks with their `0xFF`
+/// XOR undone, a plain block decompiled at its address; the checksum
+/// is derived.
+#[test]
+fn sgo_blocks_are_parts() {
+    use univdreams::format::vw::{Sgo, SgoBlock};
+    let block = |addr: u32, format: u8, data: Vec<u8>| SgoBlock {
+        addr,
+        format,
+        size: u32::try_from(data.len()).unwrap(),
+        erase_start: addr,
+        erase_end: addr + 0xFF,
+        check_start: addr,
+        check_end: addr + 0xFF,
+        checksum: [0x12, 0x34],
+        data,
+    };
+    let sgo = Sgo {
+        version: 2,
+        checksum: 0,
+        records: [49, 70, 80, 90, 95],
+        meta: (0..60u8).map(|b| b ^ 0xFF).collect(),
+        blocks: vec![
+            block(0x8000, 0, [0x74, 0x01].repeat(40)),
+            block(0x9000, 0x11, vec![0x20; 100]),
+        ],
+    };
+    let bytes = sgo.write_derived();
+    let ast = round_trip(&bytes, "sgo", Some("8051"));
+    let out = univdreams::ast::emit(&ast);
+    for want in [
+        "format: 0x11",
+        "check: 0x1234",
+        "data: \"block_1\"",
+        "@section(\"block_0\", 0x8000)",
+        "@asm(\"MOV A,#0x1\"",
+    ] {
+        assert!(out.contains(want), "{want} missing:\n{out}");
+    }
+    assert!(!out.contains("checksum"), "{out}");
+}
