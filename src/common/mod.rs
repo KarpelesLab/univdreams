@@ -92,7 +92,7 @@ pub fn assert_bytes_equal(input: &[u8], output: &[u8]) -> Result<()> {
 /// At most this many threads for one [`par_map`].
 const PAR_MAX_THREADS: usize = 8;
 
-/// `items.iter().map(f).collect()`, on up to [`PAR_MAX_THREADS`]
+/// `items.iter().map(f).collect()`, on up to 8
 /// threads when the platform has them (the results are in `items`'
 /// order either way). Items are handed out one at a time, so a few
 /// slow ones don't hold up the rest.
