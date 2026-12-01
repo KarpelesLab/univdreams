@@ -226,9 +226,17 @@ pub(super) fn android_boot(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> 
     Some(fields)
 }
 
-/// Payloads of xz and bzip2 streams larger than this are shown as
-/// bytes.
-const MAX_VIEW: usize = 4 << 20;
+/// Payloads of xz streams larger than this are shown as bytes: past it
+/// decompiling (and printing) them costs more than it shows (at 64 MiB,
+/// a 6.9 GB peak and two minutes for one tarball in the corpus).
+const MAX_VIEW: usize = 16 << 20;
+
+/// [`MAX_VIEW`] for bzip2 payloads, whose corpus files decompile within
+/// 1.5 GB at this size.
+const MAX_VIEW_BZIP2: usize = 64 << 20;
+
+/// For xz payloads larger than this only the likeliest preset is tried.
+const ALL_PRESETS: usize = 4 << 20;
 
 pub(super) fn xz(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     use crate::format::lzma::liblzma::Options;
@@ -242,7 +250,7 @@ pub(super) fn xz(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     // The `xz -<preset>` that makes this very file, if one does; the
     // likeliest only for large payloads.
     let mut presets = xz::preset_candidates(&f);
-    if payload.len() > MAX_VIEW {
+    if payload.len() > ALL_PRESETS {
         presets.truncate(1);
     }
     let found = presets.into_iter().find(|&(level, extreme)| {
@@ -295,7 +303,7 @@ pub(super) fn bzip2(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
         fields.push(field("stream", Value::String("stream".into())));
     }
     b.blob(&mut fields, "trailer", &bytes[used..]);
-    if payload.len() > MAX_VIEW {
+    if payload.len() > MAX_VIEW_BZIP2 {
         b.raw_part("payload", &payload);
     } else {
         b.part("payload", b.load_addr, &payload);

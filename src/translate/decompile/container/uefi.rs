@@ -539,8 +539,11 @@ fn guid_defined(
 /// PE images larger than this are kept as bytes: the largest (setup
 /// browsers, GOP drivers with built-in data) take the PE decompiler
 /// longest and print to the most text, which a large flash image
-/// holding hundreds of modules can't afford.
-const MAX_PE: usize = 256 << 10;
+/// holding hundreds of modules can't afford. At 1 MiB, AMI capsules
+/// (1 in 100) decompile 270 more PEs for 14% more sweep time and the
+/// same peak memory; with no limit the peak nearly triples and one
+/// capsule takes over a minute.
+const MAX_PE: usize = 1 << 20;
 
 /// Threads decompiling leaves right now, across every volume.
 static BUSY: AtomicUsize = AtomicUsize::new(0);

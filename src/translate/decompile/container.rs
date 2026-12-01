@@ -110,7 +110,9 @@ pub fn decompile_container(bytes: &[u8], arch: Option<&str>) -> Option<UdFile> {
 }
 
 /// Containers larger than this are checked without printing and
-/// parsing their payloads' items (see [`compiles_back`]).
+/// parsing their payloads' items (see [`compiles_back`]). The full check
+/// of a 32 MiB capsule would add about 5 s and 1.7 GB of peak memory to
+/// its decompile, for a check its payloads already had.
 const FULL_CHECK: usize = 4 << 20;
 
 /// Whether `ast`, printed and parsed back, lowers to `bytes`.
