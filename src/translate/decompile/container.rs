@@ -61,6 +61,7 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
         || bytes.starts_with(&crate::format::gzip::MAGIC)
         || bytes.starts_with(&crate::format::dtb::MAGIC.to_be_bytes())
         || bytes.starts_with(&crate::format::uimage::MAGIC.to_be_bytes())
+        || crate::format::mbn::Mbn::parse(bytes).is_some()
 }
 
 /// Decompile `bytes` as a container, if one of the known formats
@@ -132,6 +133,7 @@ const FORMATS: &[(&str, ParseFn)] = &[
     ("gzip", gzip),
     ("uimage", uimage),
     ("dtb", dtb),
+    ("mbn", mbn),
     ("ihex", ihex),
     ("srec", srec),
     ("titxt", titxt),
@@ -281,10 +283,14 @@ fn most_common<T: Copy + Eq + std::hash::Hash>(items: impl Iterator<Item = T>, d
         .unwrap_or(default)
 }
 
+/// A payload segment: its address and bytes.
+type Segment = (u64, Vec<u8>);
+
 /// Contiguous payload segments, in file order, from `(address, data)`
-/// pieces; `None` if two segments overlap.
-fn segments<'a>(pieces: impl Iterator<Item = (u64, &'a [u8])>) -> Option<Vec<(u64, Vec<u8>)>> {
-    let mut segs: Vec<(u64, Vec<u8>)> = Vec::new();
+/// pieces, and whether any two overlap (a file that writes some
+/// addresses twice); `None` if a segment runs past 2^64.
+fn segments<'a>(pieces: impl Iterator<Item = (u64, &'a [u8])>) -> Option<(Vec<Segment>, bool)> {
+    let mut segs: Vec<Segment> = Vec::new();
     for (addr, data) in pieces {
         match segs.last_mut() {
             Some((start, bytes)) if *start + bytes.len() as u64 == addr => {
@@ -299,14 +305,39 @@ fn segments<'a>(pieces: impl Iterator<Item = (u64, &'a [u8])>) -> Option<Vec<(u6
         .map(|(a, e)| e.map(|e| (a, e)))
         .collect::<Option<_>>()?;
     sorted.sort_unstable();
-    if sorted.windows(2).any(|w| w[0].1 > w[1].0) {
-        return None;
+    let overlap = sorted.windows(2).any(|w| w[0].1 > w[1].0);
+    Some((segs, overlap))
+}
+
+/// Name the segment each data-record entry reads from, for a file
+/// whose segments overlap: an address alone doesn't say which.
+/// Segments are rebuilt from the entries with the rule [`segments`]
+/// uses.
+fn pin_segments(entries: &mut [Vec<Field>]) {
+    let get = |e: &[Field], name: &str| {
+        e.iter().find_map(|f| match f.value {
+            Value::Int(n) if f.name == name => Some(n),
+            _ => None,
+        })
+    };
+    let mut seg: Option<(usize, u64)> = None;
+    for e in entries {
+        let (Some(addr), Some(len), Some(count)) = (get(e, "addr"), get(e, "len"), get(e, "count"))
+        else {
+            continue;
+        };
+        let index = match seg {
+            Some((i, end)) if end == addr => i,
+            Some((i, _)) => i + 1,
+            None => 0,
+        };
+        seg = Some((index, addr + len * count));
+        e.push(field("part", Value::String(format!("segment_{index}"))));
     }
-    Some(segs)
 }
 
 /// Add each segment as part `segment_<n>`.
-fn add_segments(b: &mut Builder, segs: &[(u64, Vec<u8>)]) {
+fn add_segments(b: &mut Builder, segs: &[Segment]) {
     for (i, (addr, bytes)) in segs.iter().enumerate() {
         b.part(&format!("segment_{i}"), *addr, bytes);
     }
@@ -402,7 +433,7 @@ fn ihex(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
         return None;
     }
     let data = f.records.iter().filter(|r| r.rtype == 0);
-    let segs = segments(data.map(|r| (r.abs_addr(), r.data.as_slice())))?;
+    let (segs, overlap) = segments(data.map(|r| (r.abs_addr(), r.data.as_slice())))?;
     let case = most_common(
         f.records
             .iter()
@@ -446,6 +477,9 @@ fn ihex(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     if !f.prefix.is_empty() {
         fields.push(field("prefix", byte_list(&f.prefix)));
     }
+    if overlap {
+        pin_segments(&mut entries);
+    }
     fields.push(field("records", entry_list(entries)));
     b.blob(&mut fields, "trailer", &f.trailer);
     add_segments(b, &segs);
@@ -459,7 +493,7 @@ fn srec(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
         return None;
     }
     let data = f.records.iter().filter(|r| is_data(r.rtype));
-    let segs = segments(data.map(|r| (r.addr, r.data.as_slice())))?;
+    let (segs, overlap) = segments(data.map(|r| (r.addr, r.data.as_slice())))?;
     let case = most_common(
         f.records
             .iter()
@@ -505,6 +539,9 @@ fn srec(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     ];
     if !f.prefix.is_empty() {
         fields.push(field("prefix", byte_list(&f.prefix)));
+    }
+    if overlap {
+        pin_segments(&mut entries);
     }
     fields.push(field("records", entry_list(entries)));
     b.blob(&mut fields, "trailer", &f.trailer);
@@ -601,7 +638,10 @@ fn titxt(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
             }
         }
     }
-    let segs = segments(pieces.iter().copied())?;
+    let (segs, overlap) = segments(pieces.iter().copied())?;
+    if overlap {
+        pin_segments(&mut entries);
+    }
     let mut fields = vec![
         field("case", Value::String(case.name().into())),
         field("eol", Value::String(eol.into())),
@@ -747,16 +787,22 @@ fn fdt_body(
                 tokens.next();
                 out.push(Value::Block(vec![field("nop", Value::Int(1))]));
             }
-            Token::BeginNode(name) => {
+            Token::BeginNode { name, pad } => {
                 tokens.next();
                 let name = std::str::from_utf8(name).ok()?.to_string();
                 let body = fdt_body(fdt, tokens, b, n_parts, false)?;
-                out.push(Value::Block(vec![
-                    field("node", Value::String(name)),
-                    field("body", Value::List(body)),
-                ]));
+                let mut e = vec![field("node", Value::String(name))];
+                if !pad.is_empty() {
+                    e.push(field("pad", byte_list(pad)));
+                }
+                e.push(field("body", Value::List(body)));
+                out.push(Value::Block(e));
             }
-            Token::Prop { nameoff, value } => {
+            Token::Prop {
+                nameoff,
+                value,
+                pad,
+            } => {
                 tokens.next();
                 let mut e = Vec::new();
                 let name = fdt
@@ -778,6 +824,9 @@ fn fdt_body(
                     e.push(field("part", Value::String(part)));
                 } else if !value.is_empty() {
                     e.push(prop_value(value));
+                }
+                if !pad.is_empty() {
+                    e.push(field("pad", byte_list(pad)));
                 }
                 out.push(Value::Block(e));
             }
@@ -841,5 +890,25 @@ fn uimage(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     // address.
     let arch = if img.comp <= 1 { img.arch_name() } else { None };
     b.part_of_arch("payload", u64::from(img.load), payload, arch);
+    Some(fields)
+}
+
+fn mbn(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
+    let m = crate::format::mbn::Mbn::parse(bytes)?;
+    let mut fields = vec![field(
+        "header",
+        Value::List(m.words.iter().map(|w| Value::Int(u64::from(*w))).collect()),
+    )];
+    let [code, sig, cert] = m.sizes().map(|s| s as usize);
+    let mut at = m.header_len();
+    b.part("code", u64::from(m.dest()), &bytes[at..at + code]);
+    at += code;
+    for (name, len) in [("signature", sig), ("cert_chain", cert)] {
+        if len > 0 {
+            b.raw_part(name, &bytes[at..at + len]);
+        }
+        at += len;
+    }
+    b.blob(&mut fields, "trailer", &bytes[at..]);
     Some(fields)
 }

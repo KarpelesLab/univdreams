@@ -18,7 +18,7 @@
 //! * Firmware containers: [`ihex`] (Intel HEX), [`srec`] (Motorola
 //!   S-records), [`titxt`] (TI-TXT), [`gzip`] (gzip members and
 //!   inflate), [`dtb`] (flattened device trees), [`uimage`] (U-Boot
-//!   legacy images).
+//!   legacy images), [`mbn`] (Qualcomm MBN).
 //!
 //! These were four separate crates (`ud-format-elf`,
 //! `-pe`, `-macho`, `-raw`); they were merged because they
@@ -32,6 +32,7 @@ pub mod evm;
 pub mod gzip;
 pub mod ihex;
 pub mod macho;
+pub mod mbn;
 pub mod ne;
 pub mod pe;
 pub mod raw;

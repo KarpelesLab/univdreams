@@ -44,7 +44,7 @@ type Result<T, E = ContainerLowerError> = std::result::Result<T, E>;
 /// The `@module.format` values [`lower_any`] accepts.
 pub const FORMATS: &[&str] = &[
     "elf", "pe", "ne", "macho", "wasm", "evm", "raw", "ihex", "srec", "titxt", "gzip", "dtb",
-    "uimage",
+    "uimage", "mbn",
 ];
 
 /// Lower `file` with the backend its `@module.format` names.
@@ -69,6 +69,7 @@ pub fn lower_any(file: &UdFile) -> Result<Vec<u8>> {
         "gzip" => lower_gzip(file),
         "dtb" => lower_dtb(file),
         "uimage" => lower_uimage(file),
+        "mbn" => lower_mbn(file),
         other => Err(ContainerLowerError::UnknownFormat(other.to_string())),
     }
 }
@@ -133,6 +134,15 @@ impl Memory<'_> {
             p.bytes
                 .get(usize::try_from(off).ok()?..usize::try_from(end).ok()?)
         })
+    }
+
+    /// The `len` bytes at `addr` in part `name`.
+    #[must_use]
+    pub fn read_in(&self, name: &str, addr: u64, len: u64) -> Option<&[u8]> {
+        let p = self.0.iter().find(|p| p.name == name)?;
+        let off = usize::try_from(addr.checked_sub(p.addr)?).ok()?;
+        let end = off.checked_add(usize::try_from(len).ok()?)?;
+        p.bytes.get(off..end)
     }
 
     /// The part named `name`.
@@ -278,8 +288,11 @@ impl<'a> Fields<'a> {
 
 /// The `n` bytes at `addr` in `mem`, or an error naming the range.
 fn read_mem<'m>(mem: &'m Memory, f: &Fields, addr: u64, n: u64) -> Result<&'m [u8]> {
-    mem.read(addr, n)
-        .ok_or_else(|| f.error(format!("no payload covers {n:#x} bytes at {addr:#x}")))
+    let found = match f.get("part") {
+        Some(_) => mem.read_in(f.str("part")?, addr, n),
+        None => mem.read(addr, n),
+    };
+    found.ok_or_else(|| f.error(format!("no payload covers {n:#x} bytes at {addr:#x}")))
 }
 
 fn lower_ihex(file: &UdFile) -> Result<Vec<u8>> {
@@ -599,7 +612,10 @@ fn lower_fdt_body(
         if e.get("nop").is_some() {
             out.push(Token::Nop);
         } else if e.get("node").is_some() {
-            out.push(Token::BeginNode(e.str("node")?.as_bytes().to_vec()));
+            out.push(Token::BeginNode {
+                name: e.str("node")?.as_bytes().to_vec(),
+                pad: e.bytes("pad")?,
+            });
             lower_fdt_body(b, mem, strings, e.list("body")?, out)?;
             out.push(Token::EndNode);
         } else {
@@ -639,7 +655,11 @@ fn lower_fdt_body(
             } else {
                 e.bytes("bytes")?
             };
-            out.push(Token::Prop { nameoff, value });
+            out.push(Token::Prop {
+                nameoff,
+                value,
+                pad: e.bytes("pad")?,
+            });
         }
     }
     Ok(())
@@ -683,6 +703,26 @@ fn lower_uimage(file: &UdFile) -> Result<Vec<u8>> {
     };
     let mut out = img.header().to_vec();
     out.extend_from_slice(payload);
+    out.extend_from_slice(&blob(&b, &mem, "trailer")?);
+    Ok(out)
+}
+
+fn lower_mbn(file: &UdFile) -> Result<Vec<u8>> {
+    let parts = lower_parts(file, "mbn")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "mbn")?;
+    let mut out = Vec::new();
+    for w in b.list("header")? {
+        let w = match w {
+            Value::Int(n) => u32::try_from(*n).ok(),
+            _ => None,
+        };
+        let w = w.ok_or_else(|| b.error("`header` should hold 32-bit words"))?;
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    for name in ["code", "signature", "cert_chain"] {
+        out.extend_from_slice(mem.part(name).unwrap_or_default());
+    }
     out.extend_from_slice(&blob(&b, &mem, "trailer")?);
     Ok(out)
 }

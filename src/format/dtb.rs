@@ -73,11 +73,19 @@ impl Header {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Token {
     /// `FDT_BEGIN_NODE` and the node's name.
-    BeginNode(Vec<u8>),
+    BeginNode {
+        name: Vec<u8>,
+        /// The padding after the name's NUL when it isn't all zero
+        /// (an edited tree can leave junk there), else empty.
+        pad: Vec<u8>,
+    },
     /// `FDT_PROP`: the name's offset in the strings block, and the value.
     Prop {
         nameoff: u32,
         value: Vec<u8>,
+        /// The padding after the value when it isn't all zero, else
+        /// empty.
+        pad: Vec<u8>,
     },
     EndNode,
     Nop,
@@ -111,7 +119,7 @@ fn pad4(n: usize) -> usize {
 
 impl Fdt {
     /// Parse `bytes`. `None` unless the header, map and blocks are
-    /// consistent, nothing overlaps, and token padding is zero.
+    /// consistent and nothing overlaps.
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         if be32(bytes, 0)? != MAGIC {
@@ -204,18 +212,22 @@ impl Fdt {
         let mut out = Vec::new();
         for t in &self.tokens {
             match t {
-                Token::BeginNode(name) => {
+                Token::BeginNode { name, pad } => {
                     out.extend_from_slice(&BEGIN_NODE.to_be_bytes());
                     out.extend_from_slice(name);
                     out.push(0);
-                    out.resize(pad4(out.len()), 0);
+                    put_pad(&mut out, pad);
                 }
-                Token::Prop { nameoff, value } => {
+                Token::Prop {
+                    nameoff,
+                    value,
+                    pad,
+                } => {
                     out.extend_from_slice(&PROP.to_be_bytes());
                     out.extend_from_slice(&(value.len() as u32).to_be_bytes());
                     out.extend_from_slice(&nameoff.to_be_bytes());
                     out.extend_from_slice(value);
-                    out.resize(pad4(out.len()), 0);
+                    put_pad(&mut out, pad);
                 }
                 Token::EndNode => out.extend_from_slice(&END_NODE.to_be_bytes()),
                 Token::Nop => out.extend_from_slice(&NOP.to_be_bytes()),
@@ -312,10 +324,8 @@ fn parse_struct(image: &[u8], mut at: usize) -> Option<(Vec<Token>, usize)> {
                 let n = image.get(at..)?.iter().position(|&b| b == 0)?;
                 let name = image[at..at + n].to_vec();
                 let end = pad4(at + n + 1);
-                if image.get(at + n..end)?.iter().any(|&b| b != 0) {
-                    return None;
-                }
-                tokens.push(Token::BeginNode(name));
+                let pad = nonzero(image.get(at + n + 1..end)?);
+                tokens.push(Token::BeginNode { name, pad });
                 at = end;
             }
             PROP => {
@@ -324,10 +334,12 @@ fn parse_struct(image: &[u8], mut at: usize) -> Option<(Vec<Token>, usize)> {
                 let start = at + 8;
                 let value = image.get(start..start.checked_add(len)?)?.to_vec();
                 let end = pad4(start + len);
-                if image.get(start + len..end)?.iter().any(|&b| b != 0) {
-                    return None;
-                }
-                tokens.push(Token::Prop { nameoff, value });
+                let pad = nonzero(image.get(start + len..end)?);
+                tokens.push(Token::Prop {
+                    nameoff,
+                    value,
+                    pad,
+                });
                 at = end;
             }
             END_NODE => tokens.push(Token::EndNode),
@@ -338,6 +350,25 @@ fn parse_struct(image: &[u8], mut at: usize) -> Option<(Vec<Token>, usize)> {
             }
             _ => return None,
         }
+    }
+}
+
+/// `pad` when any of it is non-zero, else nothing.
+fn nonzero(pad: &[u8]) -> Vec<u8> {
+    if pad.iter().any(|&b| b != 0) {
+        pad.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Pad `out` to 4 bytes with `pad` (zeros when empty).
+fn put_pad(out: &mut Vec<u8>, pad: &[u8]) {
+    let n = pad4(out.len()) - out.len();
+    if pad.len() == n {
+        out.extend_from_slice(pad);
+    } else {
+        out.resize(out.len() + n, 0);
     }
 }
 
@@ -371,15 +402,23 @@ mod tests {
             },
             rsvmap: vec![],
             tokens: vec![
-                Token::BeginNode(vec![]),
+                Token::BeginNode {
+                    name: vec![],
+                    pad: vec![],
+                },
                 Token::Prop {
                     nameoff: 0,
                     value: b"x\0".to_vec(),
+                    pad: vec![0xAA, 0xBB],
                 },
-                Token::BeginNode(b"n@1".to_vec()),
+                Token::BeginNode {
+                    name: b"n@1".to_vec(),
+                    pad: vec![],
+                },
                 Token::Prop {
                     nameoff: 6,
                     value: vec![0, 0, 0, 1],
+                    pad: vec![],
                 },
                 Token::EndNode,
                 Token::EndNode,

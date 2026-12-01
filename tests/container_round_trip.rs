@@ -157,3 +157,29 @@ fn uimage_gzip_payload_disassembles() {
     assert!(text.contains("@section(\"payload\", 0x80008000)"), "{text}");
     assert!(text.contains("@asm(\"mov r0,#0x0\""), "{text}");
 }
+
+/// Records that write an address twice: each run names its segment.
+#[test]
+fn srec_overlapping_records_name_their_segment() {
+    let text = b"S1060000AABBCCCF\r\nS1060010DDEEFF2F\r\nS1050001112264\r\nS9030000FC\r\n";
+    let ast = round_trip(text, "srec", None);
+    let out = univdreams::ast::emit(&ast);
+    assert!(out.contains("part: \"segment_2\""), "{out}");
+}
+
+/// A Qualcomm MBN: header words, the code at its load address (as ARM
+/// under `--arch arm`), signature and certificates kept as bytes.
+#[test]
+fn mbn_code_is_a_payload() {
+    let code = [0x00, 0x00, 0xa0, 0xe3, 0x1e, 0xff, 0x2f, 0xe1];
+    let mut bytes = Vec::new();
+    for w in [0x15u32, 3, 0, 0x8000, 12, 8, 0x8008, 4, 0x800C, 0] {
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    bytes.extend_from_slice(&code);
+    bytes.extend_from_slice(&[0x5A; 4]);
+    let ast = round_trip(&bytes, "mbn", Some("arm"));
+    let out = univdreams::ast::emit(&ast);
+    assert!(out.contains("@section(\"code\", 0x8000)"), "{out}");
+    assert!(out.contains("bx lr"), "{out}");
+}
