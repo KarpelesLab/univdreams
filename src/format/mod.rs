@@ -22,7 +22,8 @@
 //!   images and firmware volumes).
 //! * [`ar`] — Unix `ar` archives (`.a`, `.deb`); [`tar`] — tar
 //!   archives; [`trx`] — Broadcom TRX images; [`dfu`] — USB DFU
-//!   and ST DfuSe files; [`uf2`] — UF2 block files.
+//!   and ST DfuSe files; [`uf2`] — UF2 block files; [`android`] —
+//!   Android boot images.
 //! * [`tiano`] — EFI 1.1 and Tiano compression (UEFI compression
 //!   sections), matching EDK2's compressors byte for byte.
 //! * [`bzip2`] — bzip2 streams: decoding, and a compressor matching
@@ -38,6 +39,7 @@
 //! and four single-file crates was more granularity than the
 //! project's scope warranted.
 
+pub mod android;
 pub mod ar;
 pub mod bzip2;
 pub mod deflate;

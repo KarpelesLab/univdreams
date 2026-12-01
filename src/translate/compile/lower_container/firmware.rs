@@ -1,5 +1,5 @@
-//! Lower `.lzma` streams and Broadcom TRX images (see the decompile
-//! side, `decompile::container::firmware`).
+//! Lower the smaller firmware wrappers (see the decompile side,
+//! `decompile::container::firmware`).
 
 use super::{Fields, Memory, Result, blob, lower_parts};
 use crate::ast::{UdFile, Value};
@@ -209,4 +209,81 @@ pub(super) fn lower_uf2(file: &UdFile) -> Result<Vec<u8>> {
         }
     }
     Ok(out)
+}
+
+/// A fixed-size NUL-padded field: text or bytes, padded to `len`.
+fn padded_bytes(b: &Fields, name: &str, len: usize) -> Result<Vec<u8>> {
+    let mut v = b.text_or_bytes(name)?.unwrap_or_default();
+    if v.len() > len {
+        return Err(b.error(format!("`{name}` is longer than {len} bytes")));
+    }
+    v.resize(len, 0);
+    Ok(v)
+}
+
+pub(super) fn lower_android_boot(file: &UdFile) -> Result<Vec<u8>> {
+    use crate::format::android::{BootImage, HEADER_LEN};
+    let parts = lower_parts(file, "android_boot")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "android_boot")?;
+    let image = |name: &str| mem.part(name).unwrap_or_default();
+    let size = |name: &str| {
+        u32::try_from(image(name).len()).map_err(|_| b.error(format!("`{name}` over 4 GiB")))
+    };
+    let img = BootImage {
+        kernel_size: size("kernel")?,
+        kernel_addr: b.int_as("kernel_addr")?,
+        ramdisk_size: size("ramdisk")?,
+        ramdisk_addr: b.int_as("ramdisk_addr")?,
+        second_size: size("second")?,
+        second_addr: b.int_as("second_addr")?,
+        tags_addr: b.int_as("tags_addr")?,
+        page_size: b.int_as("page_size")?,
+        header_version: b.int_as("header_version")?,
+        os_version: b.int_as("os_version")?,
+        name: padded_bytes(&b, "name", 16)?,
+        cmdline: padded_bytes(&b, "cmdline", 512)?,
+        id: padded_bytes(&b, "id", 32)?,
+        extra_cmdline: padded_bytes(&b, "extra_cmdline", 1024)?,
+    };
+    let page = img.page_size as usize;
+    if page < HEADER_LEN {
+        return Err(b.error("`page_size` is smaller than the header"));
+    }
+    let mut out = img.header();
+    let rest = blob(&b, &mem, "header_rest")?;
+    if rest.is_empty() {
+        out.resize(page, 0);
+    } else {
+        out.extend(rest);
+    }
+    for name in ["kernel", "ramdisk", "second"] {
+        out.extend_from_slice(image(name));
+        let pad = blob(&b, &mem, &format!("{name}_pad"))?;
+        if pad.is_empty() {
+            out.resize(out.len().next_multiple_of(page), 0);
+        } else {
+            out.extend(pad);
+        }
+    }
+    out.extend(blob(&b, &mem, "trailer")?);
+    Ok(out)
+}
+
+pub(super) fn lower_xz(file: &UdFile) -> Result<Vec<u8>> {
+    let parts = lower_parts(file, "xz")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "xz")?;
+    let payload = mem
+        .part("payload")
+        .ok_or_else(|| b.error("no `payload` section"))?;
+    let stream = mem
+        .part("stream")
+        .ok_or_else(|| b.error("no `stream` section"))?;
+    if crate::format::xz::decode(stream).as_deref() != Some(payload) {
+        return Err(b.error(
+            "the payload no longer matches the kept stream, and xz streams can't be re-made",
+        ));
+    }
+    Ok(stream.to_vec())
 }

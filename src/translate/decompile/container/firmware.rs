@@ -1,4 +1,5 @@
-//! Smaller firmware wrappers: `.lzma` streams and Broadcom TRX images.
+//! Smaller firmware wrappers: `.lzma` and `.xz` streams, Broadcom TRX,
+//! USB DFU, UF2 and Android boot images.
 
 use super::{Builder, field, int};
 use crate::ast::{Field, Value};
@@ -181,4 +182,60 @@ pub(super) fn uf2(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     }
     super::add_segments(b, &segs);
     Some(vec![field("blocks", super::entry_list(entries))])
+}
+
+pub(super) fn android_boot(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
+    use crate::format::android::{BootImage, HEADER_LEN};
+    let img = BootImage::parse(bytes)?;
+    let [k, r, s, end] = img.offsets()?;
+    let page = img.page_size as usize;
+    let mut fields = vec![
+        int("kernel_addr", img.kernel_addr),
+        int("ramdisk_addr", img.ramdisk_addr),
+        int("second_addr", img.second_addr),
+        int("tags_addr", img.tags_addr),
+        int("page_size", img.page_size),
+        int("header_version", img.header_version),
+        int("os_version", img.os_version),
+        super::padded_name("name", &img.name),
+        super::padded_name("cmdline", &img.cmdline),
+    ];
+    if img.id.iter().any(|&c| c != 0) {
+        fields.push(field("id", super::byte_list(&img.id)));
+    }
+    fields.push(super::padded_name("extra_cmdline", &img.extra_cmdline));
+    let rest = &bytes[HEADER_LEN..page];
+    if rest.iter().any(|&c| c != 0) {
+        b.blob(&mut fields, "header_rest", rest);
+    }
+    for (name, start, size, next, addr) in [
+        ("kernel", k, img.kernel_size, r, img.kernel_addr),
+        ("ramdisk", r, img.ramdisk_size, s, img.ramdisk_addr),
+        ("second", s, img.second_size, end, img.second_addr),
+    ] {
+        let data_end = start + size as usize;
+        let pad = &bytes[data_end..next];
+        if pad.iter().any(|&c| c != 0) {
+            b.blob(&mut fields, &format!("{name}_pad"), pad);
+        }
+        if size > 0 {
+            b.part(name, addr.into(), &bytes[start..data_end]);
+        }
+    }
+    b.blob(&mut fields, "trailer", &bytes[end..]);
+    Some(fields)
+}
+
+pub(super) fn xz(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
+    use crate::format::xz::XzFile;
+    let f = XzFile::parse(bytes)?;
+    if !f.trailing.is_empty() || f.write_to_vec() != bytes {
+        return None;
+    }
+    let payload = f.decode()?;
+    // No ported encoder re-makes xz streams: the stream is kept, its
+    // payload shown.
+    b.raw_part("stream", bytes);
+    b.part("payload", b.load_addr, &payload);
+    Some(vec![field("stream", Value::String("stream".into()))])
 }

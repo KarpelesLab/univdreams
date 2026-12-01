@@ -380,3 +380,73 @@ fn uf2_blocks_make_runs_over_segments() {
     assert!(out.contains("@section(\"segment_0\", 0x2000)"), "{out}");
     assert!(!out.contains("block_no"), "{out}");
 }
+
+/// An Android boot image: header fields, the kernel at its load
+/// address, a gzipped ramdisk, page padding derived.
+#[test]
+fn android_boot_image_parts() {
+    use univdreams::format::android::BootImage;
+    let kernel = vec![0x5A; 3000];
+    let ramdisk = fixture("hello-gcc13-O0.gz");
+    let mut cmdline = vec![0u8; 512];
+    cmdline[..14].copy_from_slice(b"console=ttyS0 ");
+    let img = BootImage {
+        kernel_size: 3000,
+        kernel_addr: 0x1000_8000,
+        ramdisk_size: u32::try_from(ramdisk.len()).unwrap(),
+        ramdisk_addr: 0x1100_0000,
+        second_size: 0,
+        second_addr: 0x10F0_0000,
+        tags_addr: 0x1000_0100,
+        page_size: 2048,
+        header_version: 0,
+        os_version: 0,
+        name: vec![0; 16],
+        cmdline,
+        id: vec![7; 32],
+        extra_cmdline: vec![0; 1024],
+    };
+    let mut bytes = img.header();
+    bytes.resize(2048, 0);
+    bytes.extend_from_slice(&kernel);
+    bytes.resize(bytes.len().next_multiple_of(2048), 0);
+    bytes.extend_from_slice(&ramdisk);
+    bytes.resize(bytes.len().next_multiple_of(2048), 0);
+    let ast = round_trip(&bytes, "android_boot", None);
+    let out = univdreams::ast::emit(&ast);
+    for want in [
+        "cmdline: \"console=ttyS0 \"",
+        "@section(\"kernel\", 0x10008000)",
+        "@section(\"ramdisk\", 0x11000000)",
+        "format: \"gzip\"",
+    ] {
+        assert!(out.contains(want), "{want} missing:\n{out}");
+    }
+    assert!(
+        !out.contains("kernel_pad") && !out.contains("ramdisk_pad"),
+        "{out}"
+    );
+}
+
+/// An xz file: the stream kept (no ported encoder re-makes it), the
+/// payload shown decoded.
+#[test]
+fn xz_stream_is_kept_and_payload_shown() {
+    // `xz payload, …` by Python's `lzma.compress(…, CHECK_CRC32)`.
+    let xz = [
+        0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x01, 0x69, 0x22, 0xde, 0x36, 0x02, 0x00, 0x21,
+        0x01, 0x16, 0x00, 0x00, 0x00, 0x74, 0x2f, 0xe5, 0xa3, 0xe0, 0x00, 0x68, 0x00, 0x17, 0x5d,
+        0x00, 0x3c, 0x1e, 0x80, 0x06, 0x01, 0x8a, 0x75, 0x11, 0xd5, 0xfb, 0x33, 0x5c, 0x8d, 0xed,
+        0xa9, 0x4e, 0x8b, 0xb1, 0xf5, 0xd9, 0xed, 0x80, 0x00, 0x00, 0x00, 0xf3, 0x30, 0x3d, 0xfd,
+        0x00, 0x01, 0x2f, 0x69, 0xba, 0x54, 0xf4, 0x06, 0x90, 0x42, 0x99, 0x0d, 0x01, 0x00, 0x00,
+        0x00, 0x00, 0x01, 0x59, 0x5a,
+    ];
+    let ast = round_trip(&xz, "xz", None);
+    let out = univdreams::ast::emit(&ast);
+    assert!(out.contains("@section(\"stream\""), "{out}");
+    // `xz p` at the payload's start.
+    assert!(out.contains("[0x78, 0x7a, 0x20, 0x70"), "{out}");
+    // An edited payload can't be compressed again.
+    let edited = out.replacen("[0x78, 0x7a, 0x20, 0x70", "[0x58, 0x7a, 0x20, 0x70", 1);
+    assert!(lower_any(&parse(&edited).unwrap()).is_err());
+}
