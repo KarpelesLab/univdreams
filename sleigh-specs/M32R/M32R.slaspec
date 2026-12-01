@@ -1,0 +1,297 @@
+# SLEIGH specification for the Renesas (Mitsubishi) M32R family: M32R/D,
+# M32R/E, M32R/X (M32RX) and M32R2 instruction sets.
+#
+# Written for univdreams (not part of Ghidra), from the M32R family
+# software manuals. Instructions are 16 or 32 bits, big-endian. A word
+# holds either one 32-bit instruction (its first bit set) or two 16-bit
+# ones; in the second 16-bit slot the first bit is the parallel-execution
+# flag of M32RX/M32R2 rather than a length bit. The `halfslot` context
+# field says which slot an instruction starts in: 16-bit instructions in
+# the first slot set it for the next one. (univdreams also sets it from
+# bit 1 of the address before each instruction.)
+#
+# Semantics are only modelled for control flow and simple moves.
+
+define endian=big;
+define alignment=2;
+
+define space ram type=ram_space size=4 default;
+define space register type=register_space size=4;
+
+define register offset=0x00 size=4 [
+    r0 r1 r2  r3  r4  r5  r6  r7
+    r8 r9 r10 r11 r12 fp  lr  sp
+];
+define register offset=0x40 size=4 [
+    psw cbr spi spu cr4 evb bpc cr7
+    bbpsw cr9 cr10 cr11 cr12 cr13 bbpc cr15
+];
+define register offset=0x80 size=4 [ pc ];
+define register offset=0x90 size=8 [ a0 a1 ];
+define register offset=0xa0 size=1 [ cbit ];
+
+define register offset=0x100 size=4 contextreg;
+define context contextreg
+    halfslot = (0,0)
+;
+
+################################################################
+# Tokens
+################################################################
+
+define token I16 (16)
+    msb = (15,15)
+    op1 = (12,15)
+    opc = (12,14)
+    rd = (8,11)
+    op2 = (4,7)
+    rs = (0,3)
+    crs = (0,3)
+    crd = (8,11)
+    simm8 = (0,7) signed
+    uimm8 = (0,7)
+    disp8 = (0,7) signed
+    uimm5 = (0,4)
+    op2h = (5,7)
+    uimm4 = (0,3)
+    bit3 = (8,10)
+    r1top = (11,11)
+    accd = (10,10)
+    r1low2 = (8,9)
+    r1hi = (11,11)
+    accs = (2,2)
+    r2b3 = (3,3)
+    r2b1 = (1,1)
+    r2b0 = (0,0)
+    r2lo2 = (0,1)
+    acc3 = (7,7)
+    op2lo = (4,6)
+;
+
+define token I16b (16)
+    lo16 = (0,15)
+    simm16 = (0,15) signed
+    uimm16 = (0,15)
+    disp16 = (0,15) signed
+;
+
+define token I32 (32)
+    op8 = (24,31)
+    op1w = (28,31)
+    rdw = (24,27)
+    uimm24 = (0,23)
+    disp24 = (0,23) signed
+    msbw = (31,31)
+;
+
+attach variables [ rd rs rdw ] [
+    r0 r1 r2  r3  r4  r5  r6  r7
+    r8 r9 r10 r11 r12 fp  lr  sp
+];
+attach variables [ crd crs ] [
+    psw cbr spi spu cr4 evb bpc cr7
+    bbpsw cr9 cr10 cr11 cr12 cr13 bbpc cr15
+];
+attach variables [ accd accs acc3 ] [ a0 a1 ];
+
+define pcodeop operation;
+define pcodeop trap;
+
+################################################################
+# 16-bit slots
+################################################################
+
+# A 16-bit instruction in the first slot (length bit clear) moves on to
+# the second; in the second slot the first bit only marks parallel
+# execution.
+s16: is halfslot=0 & msb=0 [ halfslot = 1; globalset(inst_next, halfslot); ] { }
+s16: is halfslot=1 [ halfslot = 0; globalset(inst_next, halfslot); ] { }
+
+# 32-bit instructions only start a word.
+s32: is halfslot=0 & msb=1 { }
+
+# Branch targets.
+pcrel8: addr is disp8 [ addr = (inst_start & ~3) + disp8 * 4; ] { export *:4 addr; }
+pcrel16: addr is disp16 [ addr = inst_start + disp16 * 4; ] { export *:4 addr; }
+pcrel24: addr is disp24 [ addr = inst_start + disp24 * 4; ] { export *:4 addr; }
+
+################################################################
+# 16-bit register-register (op1 0)
+################################################################
+
+:subv rd,rs is s16 & opc=0 & op2=0x0 & rd & rs { rd = rd - rs; }
+:subx rd,rs is s16 & opc=0 & op2=0x1 & rd & rs { rd = rd - rs - zext(cbit); }
+:sub rd,rs is s16 & opc=0 & op2=0x2 & rd & rs { rd = rd - rs; }
+:neg rd,rs is s16 & opc=0 & op2=0x3 & rd & rs { rd = -rs; }
+:cmp rd,rs is s16 & opc=0 & op2=0x4 & rd & rs { cbit = rd s< rs; }
+:cmpu rd,rs is s16 & opc=0 & op2=0x5 & rd & rs { cbit = rd < rs; }
+:cmpeq rd,rs is s16 & opc=0 & op2=0x6 & rd & rs { cbit = rd == rs; }
+:cmpz rs is s16 & opc=0 & op2=0x7 & rd=0 & rs { cbit = rs == 0; }
+:pcmpbz rs is s16 & opc=0 & op2=0x7 & rd=3 & rs { operation(); }
+:addv rd,rs is s16 & opc=0 & op2=0x8 & rd & rs { rd = rd + rs; }
+:addx rd,rs is s16 & opc=0 & op2=0x9 & rd & rs { rd = rd + rs + zext(cbit); }
+:add rd,rs is s16 & opc=0 & op2=0xa & rd & rs { rd = rd + rs; }
+:not rd,rs is s16 & opc=0 & op2=0xb & rd & rs { rd = ~rs; }
+:and rd,rs is s16 & opc=0 & op2=0xc & rd & rs { rd = rd & rs; }
+:xor rd,rs is s16 & opc=0 & op2=0xd & rd & rs { rd = rd ^ rs; }
+:or rd,rs is s16 & opc=0 & op2=0xe & rd & rs { rd = rd | rs; }
+:btst "#"^bit3,rs is s16 & opc=0 & op2=0xf & r1top=0 & bit3 & rs { cbit = ((rs >> (7 - bit3)) & 1) != 0; }
+
+################################################################
+# Shifts, multiply, moves, jumps (op1 1)
+################################################################
+
+:srl rd,rs is s16 & opc=1 & op2=0x0 & rd & rs { rd = rd >> (rs & 31); }
+:sra rd,rs is s16 & opc=1 & op2=0x2 & rd & rs { rd = rd s>> (rs & 31); }
+:sll rd,rs is s16 & opc=1 & op2=0x4 & rd & rs { rd = rd << (rs & 31); }
+:mul rd,rs is s16 & opc=1 & op2=0x6 & rd & rs { rd = rd * rs; }
+:mv rd,rs is s16 & opc=1 & op2=0x8 & rd & rs { rd = rs; }
+:mvfc rd,crs is s16 & opc=1 & op2=0x9 & rd & crs { rd = crs; }
+:mvtc rs,crd is s16 & opc=1 & op2=0xa & crd & rs { crd = rs; }
+:jc rs is s16 & opc=1 & op2=0xc & rd=0xc & rs { if (cbit) goto [rs]; }
+:jnc rs is s16 & opc=1 & op2=0xc & rd=0xd & rs { if (!cbit) goto [rs]; }
+:jl rs is s16 & opc=1 & op2=0xc & rd=0xe & rs { lr = (inst_start & ~3) + 4; call [rs]; }
+:jmp rs is s16 & opc=1 & op2=0xc & rd=0xf & rs { goto [rs]; }
+:rte is s16 & opc=1 & op2=0xd & rd=0 & rs=6 { return [bpc]; }
+:trap "#"^uimm4 is s16 & opc=1 & op2=0xf & rd=0 & uimm4 { trap(uimm4:1); }
+
+################################################################
+# Loads and stores (op1 2)
+################################################################
+
+:stb rd,@rs is s16 & opc=2 & op2=0x0 & rd & rs { *:1 rs = rd:1; }
+:stb rd,@rs+ is s16 & opc=2 & op2=0x1 & rd & rs { *:1 rs = rd:1; rs = rs + 1; }
+:sth rd,@rs is s16 & opc=2 & op2=0x2 & rd & rs { *:2 rs = rd:2; }
+:sth rd,@rs+ is s16 & opc=2 & op2=0x3 & rd & rs { *:2 rs = rd:2; rs = rs + 2; }
+:st rd,@rs is s16 & opc=2 & op2=0x4 & rd & rs { *:4 rs = rd; }
+:unlock rd,@rs is s16 & opc=2 & op2=0x5 & rd & rs { *:4 rs = rd; }
+:st rd,@+rs is s16 & opc=2 & op2=0x6 & rd & rs { rs = rs + 4; *:4 rs = rd; }
+:st rd,@-rs is s16 & opc=2 & op2=0x7 & rd & rs { rs = rs - 4; *:4 rs = rd; }
+:push rd is s16 & opc=2 & op2=0x7 & rd & rs=15 { sp = sp - 4; *:4 sp = rd; }
+:ldb rd,@rs is s16 & opc=2 & op2=0x8 & rd & rs { rd = sext(*:1 rs); }
+:ldub rd,@rs is s16 & opc=2 & op2=0x9 & rd & rs { rd = zext(*:1 rs); }
+:ldh rd,@rs is s16 & opc=2 & op2=0xa & rd & rs { rd = sext(*:2 rs); }
+:lduh rd,@rs is s16 & opc=2 & op2=0xb & rd & rs { rd = zext(*:2 rs); }
+:ld rd,@rs is s16 & opc=2 & op2=0xc & rd & rs { rd = *:4 rs; }
+:lock rd,@rs is s16 & opc=2 & op2=0xd & rd & rs { rd = *:4 rs; }
+:ld rd,@rs+ is s16 & opc=2 & op2=0xe & rd & rs { rd = *:4 rs; rs = rs + 4; }
+:pop rd is s16 & opc=2 & op2=0xe & rd & rs=15 { rd = *:4 sp; sp = sp + 4; }
+
+################################################################
+# Multiply-accumulate (op1 3; op2 bit 3 picks accumulator a1)
+################################################################
+
+macc: is acc3=0 { }
+macc: ",a1" is acc3=1 { }
+:mulhi rd,rs^macc is s16 & opc=3 & op2lo=0 & macc & rd & rs { operation(); }
+:mullo rd,rs^macc is s16 & opc=3 & op2lo=1 & macc & rd & rs { operation(); }
+:mulwhi rd,rs^macc is s16 & opc=3 & op2lo=2 & macc & rd & rs { operation(); }
+:mulwlo rd,rs^macc is s16 & opc=3 & op2lo=3 & macc & rd & rs { operation(); }
+:machi rd,rs^macc is s16 & opc=3 & op2lo=4 & macc & rd & rs { operation(); }
+:maclo rd,rs^macc is s16 & opc=3 & op2lo=5 & macc & rd & rs { operation(); }
+:macwhi rd,rs^macc is s16 & opc=3 & op2lo=6 & macc & rd & rs { operation(); }
+:macwlo rd,rs^macc is s16 & opc=3 & op2lo=7 & macc & rd & rs { operation(); }
+
+################################################################
+# Immediates (op1 4, 6), shifts by immediate and DSP (op1 5)
+################################################################
+
+:addi rd,"#"^simm8 is s16 & opc=4 & rd & simm8 { rd = rd + simm8; }
+:ldi rd,"#"^simm8 is s16 & opc=6 & rd & simm8 { rd = simm8; }
+
+:srli rd,"#"^uimm5 is s16 & opc=5 & op2h=0 & rd & uimm5 { rd = rd >> uimm5; }
+:srai rd,"#"^uimm5 is s16 & opc=5 & op2h=1 & rd & uimm5 { rd = rd s>> uimm5; }
+:slli rd,"#"^uimm5 is s16 & opc=5 & op2h=2 & rd & uimm5 { rd = rd << uimm5; }
+
+sacc: is accs=0 { }
+sacc: ",a1" is accs=1 { }
+:mvtachi rd^sacc is s16 & opc=5 & op2=0x7 & rd & sacc & r2b1=0 & r2b0=0 { operation(); }
+:mvtaclo rd^sacc is s16 & opc=5 & op2=0x7 & rd & sacc & r2b1=0 & r2b0=1 { operation(); }
+:mvfachi rd^sacc is s16 & opc=5 & op2=0xf & rd & sacc & r2lo2=0 { operation(); }
+:mvfaclo rd^sacc is s16 & opc=5 & op2=0xf & rd & sacc & r2lo2=1 { operation(); }
+:mvfacmi rd^sacc is s16 & opc=5 & op2=0xf & rd & sacc & r2lo2=2 { operation(); }
+
+rnd: is r2b0=0 { }
+rnd: ",#0x2" is r2b0=1 { }
+:rach accd,accs^rnd is s16 & opc=5 & op2=0x8 & accd & r1low2=0 & accs & r2b1=0 & rnd { operation(); }
+:rac accd,accs^rnd is s16 & opc=5 & op2=0x9 & accd & r1low2=0 & accs & r2b1=0 & rnd { operation(); }
+:mulwu1 rd,rs is s16 & opc=5 & op2=0xa & rd & rs { operation(); }
+:macwu1 rd,rs is s16 & opc=5 & op2=0xb & rd & rs { operation(); }
+:maclh1 rd,rs is s16 & opc=5 & op2=0xc & rd & rs { operation(); }
+:msblo rd,rs is s16 & opc=5 & op2=0xd & rd & rs { operation(); }
+:sadd is s16 & opc=5 & op2=0xe & rd=0 & rs=4 { operation(); }
+
+################################################################
+# Short branches and system (op1 7)
+################################################################
+
+:nop is s16 & opc=7 & rd=0 & uimm8=0 { }
+:setpsw "#"^uimm8 is s16 & opc=7 & rd=1 & uimm8 { psw = psw | uimm8; }
+:clrpsw "#"^uimm8 is s16 & opc=7 & rd=2 & uimm8 { psw = psw & ~uimm8; }
+:sc is s16 & opc=7 & rd=4 & uimm8=1 { if (cbit) goto [inst_next + 2]; }
+:snc is s16 & opc=7 & rd=5 & uimm8=1 { if (!cbit) goto [inst_next + 2]; }
+:bcl pcrel8 is s16 & opc=7 & rd=8 & pcrel8 { if (!cbit) goto inst_next; lr = (inst_start & ~3) + 4; call pcrel8; }
+:bncl pcrel8 is s16 & opc=7 & rd=9 & pcrel8 { if (cbit) goto inst_next; lr = (inst_start & ~3) + 4; call pcrel8; }
+:bc pcrel8 is s16 & opc=7 & rd=0xc & pcrel8 { if (cbit) goto pcrel8; }
+:bnc pcrel8 is s16 & opc=7 & rd=0xd & pcrel8 { if (!cbit) goto pcrel8; }
+:bl pcrel8 is s16 & opc=7 & rd=0xe & pcrel8 { lr = (inst_start & ~3) + 4; call pcrel8; }
+:bra pcrel8 is s16 & opc=7 & rd=0xf & pcrel8 { goto pcrel8; }
+
+################################################################
+# 32-bit instructions
+################################################################
+
+:cmpi rs,"#"^simm16 is s32 & opc=0 & op2=0x4 & rd=0 & rs; simm16 { cbit = rs s< simm16; }
+:cmpui rs,"#"^simm16 is s32 & opc=0 & op2=0x5 & rd=0 & rs; simm16 { cbit = rs < simm16; }
+:sat rd,rs is s32 & opc=0 & op2=0x6 & rd & rs; lo16=0x0000 { operation(); }
+:sath rd,rs is s32 & opc=0 & op2=0x6 & rd & rs; lo16=0x0200 { operation(); }
+:satb rd,rs is s32 & opc=0 & op2=0x6 & rd & rs; lo16=0x0300 { operation(); }
+:addv3 rd,rs,"#"^simm16 is s32 & opc=0 & op2=0x8 & rd & rs; simm16 { rd = rs + simm16; }
+:add3 rd,rs,"#"^simm16 is s32 & opc=0 & op2=0xa & rd & rs; simm16 { rd = rs + simm16; }
+:and3 rd,rs,"#"^uimm16 is s32 & opc=0 & op2=0xc & rd & rs; uimm16 { rd = rs & uimm16; }
+:xor3 rd,rs,"#"^uimm16 is s32 & opc=0 & op2=0xd & rd & rs; uimm16 { rd = rs ^ uimm16; }
+:or3 rd,rs,"#"^uimm16 is s32 & opc=0 & op2=0xe & rd & rs; uimm16 { rd = rs | uimm16; }
+
+:div rd,rs is s32 & opc=1 & op2=0x0 & rd & rs; lo16=0x0000 { rd = rd s/ rs; }
+:divu rd,rs is s32 & opc=1 & op2=0x1 & rd & rs; lo16=0x0000 { rd = rd / rs; }
+:rem rd,rs is s32 & opc=1 & op2=0x2 & rd & rs; lo16=0x0000 { rd = rd s% rs; }
+:remu rd,rs is s32 & opc=1 & op2=0x3 & rd & rs; lo16=0x0000 { rd = rd % rs; }
+:divh rd,rs is s32 & opc=1 & op2=0x0 & rd & rs; lo16=0x0010 { operation(); }
+:divuh rd,rs is s32 & opc=1 & op2=0x1 & rd & rs; lo16=0x0010 { operation(); }
+:remh rd,rs is s32 & opc=1 & op2=0x2 & rd & rs; lo16=0x0010 { operation(); }
+:remuh rd,rs is s32 & opc=1 & op2=0x3 & rd & rs; lo16=0x0010 { operation(); }
+:srl3 rd,rs,"#"^simm16 is s32 & opc=1 & op2=0x8 & rd & rs; simm16 { rd = rs >> (simm16 & 31); }
+:sra3 rd,rs,"#"^simm16 is s32 & opc=1 & op2=0xa & rd & rs; simm16 { rd = rs s>> (simm16 & 31); }
+:sll3 rd,rs,"#"^simm16 is s32 & opc=1 & op2=0xc & rd & rs; simm16 { rd = rs << (simm16 & 31); }
+:ldi rd,"#"^simm16 is s32 & opc=1 & op2=0xf & rd & rs=0; simm16 { rd = simm16; }
+
+:stb rd,@(simm16,rs) is s32 & opc=2 & op2=0x0 & rd & rs; simm16 { *:1 (rs + simm16) = rd:1; }
+:sth rd,@(simm16,rs) is s32 & opc=2 & op2=0x2 & rd & rs; simm16 { *:2 (rs + simm16) = rd:2; }
+:st rd,@(simm16,rs) is s32 & opc=2 & op2=0x4 & rd & rs; simm16 { *:4 (rs + simm16) = rd; }
+:bset "#"^bit3,@(simm16,rs) is s32 & opc=2 & op2=0x6 & r1top=0 & bit3 & rs; simm16 { operation(); }
+:bclr "#"^bit3,@(simm16,rs) is s32 & opc=2 & op2=0x7 & r1top=0 & bit3 & rs; simm16 { operation(); }
+:ldb rd,@(simm16,rs) is s32 & opc=2 & op2=0x8 & rd & rs; simm16 { rd = sext(*:1 (rs + simm16)); }
+:ldub rd,@(simm16,rs) is s32 & opc=2 & op2=0x9 & rd & rs; simm16 { rd = zext(*:1 (rs + simm16)); }
+:ldh rd,@(simm16,rs) is s32 & opc=2 & op2=0xa & rd & rs; simm16 { rd = sext(*:2 (rs + simm16)); }
+:lduh rd,@(simm16,rs) is s32 & opc=2 & op2=0xb & rd & rs; simm16 { rd = zext(*:2 (rs + simm16)); }
+:ld rd,@(simm16,rs) is s32 & opc=2 & op2=0xc & rd & rs; simm16 { rd = *:4 (rs + simm16); }
+
+:beq rd,rs,pcrel16 is s32 & opc=3 & op2=0x0 & rd & rs; pcrel16 { if (rd == rs) goto pcrel16; }
+:bne rd,rs,pcrel16 is s32 & opc=3 & op2=0x1 & rd & rs; pcrel16 { if (rd != rs) goto pcrel16; }
+:beqz rs,pcrel16 is s32 & opc=3 & op2=0x8 & rd=0 & rs; pcrel16 { if (rs == 0) goto pcrel16; }
+:bnez rs,pcrel16 is s32 & opc=3 & op2=0x9 & rd=0 & rs; pcrel16 { if (rs != 0) goto pcrel16; }
+:bltz rs,pcrel16 is s32 & opc=3 & op2=0xa & rd=0 & rs; pcrel16 { if (rs s< 0) goto pcrel16; }
+:bgez rs,pcrel16 is s32 & opc=3 & op2=0xb & rd=0 & rs; pcrel16 { if (rs s>= 0) goto pcrel16; }
+:blez rs,pcrel16 is s32 & opc=3 & op2=0xc & rd=0 & rs; pcrel16 { if (rs s<= 0) goto pcrel16; }
+:bgtz rs,pcrel16 is s32 & opc=3 & op2=0xd & rd=0 & rs; pcrel16 { if (rs s> 0) goto pcrel16; }
+
+:seth rd,"#"^uimm16 is s32 & opc=5 & op2=0xc & rd & rs=0; uimm16 { rd = uimm16 << 16; }
+
+# LD24 and the 24-bit branches: the whole word is one token.
+:ld24 rdw,"#"^uimm24 is halfslot=0 & op1w=0xe & rdw & uimm24 { rdw = uimm24; }
+:bcl pcrel24 is halfslot=0 & op8=0xf8 & pcrel24 { if (!cbit) goto inst_next; lr = inst_next; call pcrel24; }
+:bncl pcrel24 is halfslot=0 & op8=0xf9 & pcrel24 { if (cbit) goto inst_next; lr = inst_next; call pcrel24; }
+:bc pcrel24 is halfslot=0 & op8=0xfc & pcrel24 { if (cbit) goto pcrel24; }
+:bnc pcrel24 is halfslot=0 & op8=0xfd & pcrel24 { if (!cbit) goto pcrel24; }
+:bl pcrel24 is halfslot=0 & op8=0xfe & pcrel24 { lr = inst_next; call pcrel24; }
+:bra pcrel24 is halfslot=0 & op8=0xff & pcrel24 { goto pcrel24; }

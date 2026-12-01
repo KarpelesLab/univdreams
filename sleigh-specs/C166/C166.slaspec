@@ -1,0 +1,391 @@
+# SLEIGH specification for the Infineon/Siemens C166 family: C166, C167,
+# ST10, and the XC16x/XE16x (C166S V2) cores' base instruction set.
+#
+# Written for univdreams (not part of Ghidra). Instruction lengths and
+# fields follow the C166 family instruction set manuals; the XC16x
+# additions covered are the branch-prediction JMPA/CALLA forms and their
+# user condition codes, and SBRK. The MAC unit's CoXXX instructions are
+# not decoded.
+#
+# Semantics are only modelled for control flow: the decoder's main job is
+# instruction boundaries and readable text.
+
+define endian=little;
+define alignment=2;
+
+# 24-bit segmented address space (code segments of 64 KiB, data pages
+# of 16 KiB selected through DPP0-DPP3).
+define space ram type=ram_space size=3 default;
+define space register type=register_space size=2;
+
+# The current register bank (pointed to by CP).
+define register offset=0x00 size=2 [
+    r0 r1 r2  r3  r4  r5  r6  r7
+    r8 r9 r10 r11 r12 r13 r14 r15
+];
+define register offset=0x00 size=1 [
+    rl0 rh0 rl1 rh1 rl2 rh2 rl3 rh3
+    rl4 rh4 rl5 rh5 rl6 rh6 rl7 rh7
+];
+define register offset=0x20 size=2 [ IP CSP PSW SP CP MDH MDL MDC ];
+define register offset=0x40 size=4 [ PC ];
+
+################################################################
+# Tokens
+################################################################
+
+# Byte 0: the opcode.
+define token I0 (8)
+    op = (0,7)
+    opl = (0,3)
+    oph = (4,7)
+    ophq = (4,7) dec
+    cco = (4,7)
+;
+
+# Byte 1: register nibbles, short register or bit addresses, ...
+define token I1 (8)
+    b1 = (0,7)
+    b1top = (7,7)
+    b1hi = (4,7)
+    b1lo = (0,3)
+    rwn = (4,7)
+    rbn = (4,7)
+    rwm = (0,3)
+    rbm = (0,3)
+    rwh = (4,7)
+    rwl = (0,3)
+    rbh = (4,7)
+    rbl = (0,3)
+    data4 = (4,7)
+    data3 = (0,2)
+    mode8 = (3,3)
+    postinc = (2,2)
+    rwi = (0,1)
+    cc = (4,7)
+    ccx = (3,3)
+    ccres = (1,2)
+    ccres1 = (2,2)
+    pminus = (0,0)
+    trap7 = (1,7)
+    trapz = (0,0)
+    ext2 = (6,7)
+    irang = (4,5)
+    b1rw = (0,3)
+    b1z = (0,3)
+    seg8 = (0,7)
+    rel8 = (0,7) signed
+;
+
+# Byte 2.
+define token I2 (8)
+    b2 = (0,7)
+    b2top = (7,7)
+    b2hi = (4,7)
+    b2lo = (0,3)
+    rw2 = (0,3)
+    imm8 = (0,7)
+    rel8b = (0,7) signed
+;
+
+# Byte 3.
+define token I3 (8)
+    b3 = (0,7)
+    b3hi = (4,7) dec
+    b3lo = (0,3) dec
+    b3lo2 = (0,1)
+    b3z = (2,7)
+;
+
+# Bytes 2-3 as one little-endian word.
+define token W (16)
+    w16 = (0,15)
+    imm16 = (0,15)
+;
+
+attach variables [ rwn rwm rwh rwl b1rw rw2 ] [
+    r0 r1 r2  r3  r4  r5  r6  r7
+    r8 r9 r10 r11 r12 r13 r14 r15
+];
+attach variables [ rbn rbm rbh rbl ] [
+    rl0 rh0 rl1 rh1 rl2 rh2 rl3 rh3
+    rl4 rh4 rl5 rh5 rl6 rh6 rl7 rh7
+];
+attach variables [ rwi ] [ r0 r1 r2 r3 ];
+attach names [ cc cco ] [
+    cc_UC cc_NET cc_Z cc_NZ cc_V cc_NV cc_N cc_NN
+    cc_ULT cc_UGE cc_SGT cc_SLE cc_SLT cc_SGE cc_UGT cc_ULE
+];
+
+define pcodeop condition;
+define pcodeop operation;
+
+################################################################
+# Operands
+################################################################
+
+# Short register address (byte 1), word context: R0-R15 at 0xF0-0xFF,
+# SFRs at 0xFE00 + 2 * reg otherwise.
+regw: rwl is b1hi=0xf & rwl { export rwl; }
+regw: "dpp0" is b1=0x00 { export *[ram]:2 0xfe00:3; }
+regw: "dpp1" is b1=0x01 { export *[ram]:2 0xfe02:3; }
+regw: "dpp2" is b1=0x02 { export *[ram]:2 0xfe04:3; }
+regw: "dpp3" is b1=0x03 { export *[ram]:2 0xfe06:3; }
+regw: "csp" is b1=0x04 { export *[ram]:2 0xfe08:3; }
+regw: "mdh" is b1=0x06 { export *[ram]:2 0xfe0c:3; }
+regw: "mdl" is b1=0x07 { export *[ram]:2 0xfe0e:3; }
+regw: "cp" is b1=0x08 { export *[ram]:2 0xfe10:3; }
+regw: "sp" is b1=0x09 { export *[ram]:2 0xfe12:3; }
+regw: "stkov" is b1=0x0a { export *[ram]:2 0xfe14:3; }
+regw: "stkun" is b1=0x0b { export *[ram]:2 0xfe16:3; }
+regw: "mdc" is b1=0x87 { export *[ram]:2 0xff0e:3; }
+regw: "psw" is b1=0x88 { export *[ram]:2 0xff10:3; }
+regw: "syscon" is b1=0x89 { export *[ram]:2 0xff12:3; }
+regw: "zeros" is b1=0x8e { export *[ram]:2 0xff1c:3; }
+regw: "ones" is b1=0x8f { export *[ram]:2 0xff1e:3; }
+regw: addr is b1 [ addr = 0xfe00 + b1 * 2; ] { export *[ram]:2 addr; }
+
+# Byte context: RL0, RH0, ... RH7 at 0xF0-0xFF.
+regb: rbl is b1hi=0xf & rbl { export rbl; }
+regb: addr is b1 [ addr = 0xfe00 + b1 * 2; ] { export *[ram]:1 addr; }
+
+# Bit-addressable word (bitoff) in byte 1 or byte 2: 0x00-0x7F are RAM
+# words at 0xFD00, 0x80-0xEF SFRs at 0xFF00, 0xF0-0xFF R0-R15.
+bo1: rwl is b1hi=0xf & rwl { export rwl; }
+bo1: "mdc" is b1=0x87 { export *[ram]:2 0xff0e:3; }
+bo1: "psw" is b1=0x88 { export *[ram]:2 0xff10:3; }
+bo1: "syscon" is b1=0x89 { export *[ram]:2 0xff12:3; }
+bo1: "zeros" is b1=0x8e { export *[ram]:2 0xff1c:3; }
+bo1: "ones" is b1=0x8f { export *[ram]:2 0xff1e:3; }
+bo1: addr is b1top=0 & b1 [ addr = 0xfd00 + b1 * 2; ] { export *[ram]:2 addr; }
+bo1: addr is b1top=1 & b1 [ addr = 0xfe00 + b1 * 2; ] { export *[ram]:2 addr; }
+
+bo2: rw2 is b2hi=0xf & rw2 { export rw2; }
+bo2: "mdc" is b2=0x87 { export *[ram]:2 0xff0e:3; }
+bo2: "psw" is b2=0x88 { export *[ram]:2 0xff10:3; }
+bo2: "syscon" is b2=0x89 { export *[ram]:2 0xff12:3; }
+bo2: "zeros" is b2=0x8e { export *[ram]:2 0xff1c:3; }
+bo2: "ones" is b2=0x8f { export *[ram]:2 0xff1e:3; }
+bo2: addr is b2top=0 & b2 [ addr = 0xfd00 + b2 * 2; ] { export *[ram]:2 addr; }
+bo2: addr is b2top=1 & b2 [ addr = 0xfe00 + b2 * 2; ] { export *[ram]:2 addr; }
+
+# 16-bit data address (bytes 2-3).
+mem: w16 is w16 { export *[ram]:2 w16; }
+
+# Operand of the 0x08/0x09-row instructions: #data3, [Rwi] or [Rwi+].
+src8w: "#"^data3 is mode8=0 & data3 { export *[const]:2 data3; }
+src8w: [rwi] is mode8=1 & postinc=0 & rwi { export *[ram]:2 rwi; }
+src8w: [rwi+] is mode8=1 & postinc=1 & rwi { export *[ram]:2 rwi; }
+src8b: "#"^data3 is mode8=0 & data3 { export *[const]:1 data3; }
+src8b: [rwi] is mode8=1 & postinc=0 & rwi { export *[ram]:1 rwi; }
+src8b: [rwi+] is mode8=1 & postinc=1 & rwi { export *[ram]:1 rwi; }
+
+# Branch targets: IP-relative words within the current code segment.
+rel1: addr is rel8 [ addr = (inst_start & 0xff0000) | ((inst_next + rel8 * 2) & 0xffff); ] { export *[ram]:2 addr; }
+rel2: addr is rel8b [ addr = (inst_start & 0xff0000) | ((inst_next + rel8b * 2) & 0xffff); ] { export *[ram]:2 addr; }
+caddr: addr is w16 [ addr = (inst_start & 0xff0000) | w16; ] { export *[ram]:2 addr; }
+
+# Condition of JMPA/CALLA: the C166 codes, or the XC16x user flags.
+cca: cc is ccx=0 & cc { local c:1 = condition(cc:1); export c; }
+cca: "cc_nusr0" is ccx=1 & cc=0 { local c:1 = condition(16:1); export c; }
+cca: "cc_nusr1" is ccx=1 & cc=1 { local c:1 = condition(17:1); export c; }
+cca: "cc_usr0" is ccx=1 & cc=2 { local c:1 = condition(18:1); export c; }
+cca: "cc_usr1" is ccx=1 & cc=3 { local c:1 = condition(19:1); export c; }
+
+ccs: cc is cc { local c:1 = condition(cc:1); export c; }
+ccj: cco is cco { local c:1 = condition(cco:1); export c; }
+
+# JMPS/CALLS segment and offset.
+far: tgt is seg8; w16 [ tgt = (seg8 << 16) | w16; ] { export *[ram]:2 tgt; }
+
+################################################################
+# Arithmetic and logic: the 0x00-0x7F block
+################################################################
+
+@include "C166_arith.sinc"
+
+################################################################
+# Compare and increment/decrement, negate, complement
+################################################################
+
+:cmpi1 rwl,"#"^data4 is op=0x80; data4 & rwl { }
+:cmpi2 rwl,"#"^data4 is op=0x90; data4 & rwl { }
+:cmpd1 rwl,"#"^data4 is op=0xa0; data4 & rwl { }
+:cmpd2 rwl,"#"^data4 is op=0xb0; data4 & rwl { }
+:cmpi1 regw,mem is op=0x82; regw; mem { }
+:cmpi2 regw,mem is op=0x92; regw; mem { }
+:cmpd1 regw,mem is op=0xa2; regw; mem { }
+:cmpd2 regw,mem is op=0xb2; regw; mem { }
+:cmpi1 regw,"#"^imm16 is op=0x86; regw; imm16 { }
+:cmpi2 regw,"#"^imm16 is op=0x96; regw; imm16 { }
+:cmpd1 regw,"#"^imm16 is op=0xa6; regw; imm16 { }
+:cmpd2 regw,"#"^imm16 is op=0xb6; regw; imm16 { }
+
+:neg rwn is op=0x81; rwn & b1lo=0 { rwn = -rwn; }
+:cpl rwn is op=0x91; rwn & b1lo=0 { rwn = ~rwn; }
+:negb rbn is op=0xa1; rbn & b1lo=0 { rbn = -rbn; }
+:cplb rbn is op=0xb1; rbn & b1lo=0 { rbn = ~rbn; }
+
+################################################################
+# Moves
+################################################################
+
+:mov rwl,"#"^data4 is op=0xe0; data4 & rwl { rwl = data4; }
+:movb rbl,"#"^data4 is op=0xe1; data4 & rbl { rbl = data4; }
+:mov rwn,rwm is op=0xf0; rwn & rwm { rwn = rwm; }
+:movb rbn,rbm is op=0xf1; rbn & rbm { rbn = rbm; }
+:mov regw,mem is op=0xf2; regw; mem { regw = mem; }
+:movb regb,mem is op=0xf3; regb; mem { regb = mem; }
+:mov mem,regw is op=0xf6; regw; mem { mem = regw; }
+:movb mem,regb is op=0xf7; regb; mem { mem = regb; }
+:mov regw,"#"^imm16 is op=0xe6; regw; imm16 { regw = imm16; }
+:movb regb,"#"^imm8 is op=0xe7; regb & b1; imm8; b3=0 { regb = imm8; }
+
+:mov [-rwm],rwn is op=0x88; rwn & rwm { rwm = rwm - 2; *[ram]:2 rwm = rwn; }
+:movb [-rwm],rbn is op=0x89; rbn & rwm { rwm = rwm - 1; *[ram]:1 rwm = rbn; }
+:mov rwn,[rwm+] is op=0x98; rwn & rwm { rwn = *[ram]:2 rwm; rwm = rwm + 2; }
+:movb rbn,[rwm+] is op=0x99; rbn & rwm { rbn = *[ram]:1 rwm; rwm = rwm + 1; }
+:mov rwn,[rwm] is op=0xa8; rwn & rwm { rwn = *[ram]:2 rwm; }
+:movb rbn,[rwm] is op=0xa9; rbn & rwm { rbn = *[ram]:1 rwm; }
+:mov [rwm],rwn is op=0xb8; rwn & rwm { *[ram]:2 rwm = rwn; }
+:movb [rwm],rbn is op=0xb9; rbn & rwm { *[ram]:1 rwm = rbn; }
+:mov [rwn],[rwm] is op=0xc8; rwn & rwm { *[ram]:2 rwn = *[ram]:2 rwm; }
+:movb [rwn],[rwm] is op=0xc9; rwn & rwm { *[ram]:1 rwn = *[ram]:1 rwm; }
+:mov [rwn+],[rwm] is op=0xd8; rwn & rwm { *[ram]:2 rwn = *[ram]:2 rwm; rwn = rwn + 2; }
+:movb [rwn+],[rwm] is op=0xd9; rwn & rwm { *[ram]:1 rwn = *[ram]:1 rwm; rwn = rwn + 1; }
+:mov [rwn],[rwm+] is op=0xe8; rwn & rwm { *[ram]:2 rwn = *[ram]:2 rwm; rwm = rwm + 2; }
+:movb [rwn],[rwm+] is op=0xe9; rwn & rwm { *[ram]:1 rwn = *[ram]:1 rwm; rwm = rwm + 1; }
+
+:mov [rwm+"#"^imm16],rwn is op=0xc4; rwn & rwm; imm16 { *[ram]:2 (rwm + imm16) = rwn; }
+:mov rwn,[rwm+"#"^imm16] is op=0xd4; rwn & rwm; imm16 { rwn = *[ram]:2 (rwm + imm16); }
+:movb [rwm+"#"^imm16],rbn is op=0xe4; rbn & rwm; imm16 { *[ram]:1 (rwm + imm16) = rbn; }
+:movb rbn,[rwm+"#"^imm16] is op=0xf4; rbn & rwm; imm16 { rbn = *[ram]:1 (rwm + imm16); }
+
+:mov [rwl],mem is op=0x84; b1hi=0 & rwl; mem { *[ram]:2 rwl = mem; }
+:mov mem,[rwl] is op=0x94; b1hi=0 & rwl; mem { mem = *[ram]:2 rwl; }
+:movb [rwl],mem is op=0xa4; b1hi=0 & rwl; mem { *[ram]:1 rwl = mem:1; }
+:movb mem,[rwl] is op=0xb4; b1hi=0 & rwl; mem { mem = zext(*[ram]:1 rwl); }
+
+# MOVBZ/MOVBS Rwn,Rbm: byte 1 is "mn" (the byte register first).
+:movbz rwl,rbh is op=0xc0; rwl & rbh { rwl = zext(rbh); }
+:movbs rwl,rbh is op=0xd0; rwl & rbh { rwl = sext(rbh); }
+:movbz regw,mem is op=0xc2; regw; mem { regw = zext(mem:1); }
+:movbs regw,mem is op=0xd2; regw; mem { regw = sext(mem:1); }
+:movbz mem,regb is op=0xc5; regb; mem { mem = zext(regb); }
+:movbs mem,regb is op=0xd5; regb; mem { mem = sext(regb); }
+
+:scxt regw,"#"^imm16 is op=0xc6; regw; imm16 { SP = SP - 2; *[ram]:2 SP = regw; regw = imm16; }
+:scxt regw,mem is op=0xd6; regw; mem { SP = SP - 2; *[ram]:2 SP = regw; regw = mem; }
+
+:push regw is op=0xec; regw { SP = SP - 2; *[ram]:2 SP = regw; }
+:pop regw is op=0xfc; regw { regw = *[ram]:2 SP; SP = SP + 2; }
+
+################################################################
+# Multiply, divide, shifts, rotates
+################################################################
+
+:mul rwn,rwm is op=0x0b; rwn & rwm { operation(); }
+:mulu rwn,rwm is op=0x1b; rwn & rwm { operation(); }
+:prior rwn,rwm is op=0x2b; rwn & rwm { operation(); }
+:div rwn is op=0x4b; rwn { operation(); }
+:divu rwn is op=0x5b; rwn { operation(); }
+:divl rwn is op=0x6b; rwn { operation(); }
+:divlu rwn is op=0x7b; rwn { operation(); }
+
+:rol rwn,rwm is op=0x0c; rwn & rwm { operation(); }
+:rol rwl,"#"^data4 is op=0x1c; data4 & rwl { operation(); }
+:ror rwn,rwm is op=0x2c; rwn & rwm { operation(); }
+:ror rwl,"#"^data4 is op=0x3c; data4 & rwl { operation(); }
+:shl rwn,rwm is op=0x4c; rwn & rwm { rwn = rwn << rwm; }
+:shl rwl,"#"^data4 is op=0x5c; data4 & rwl { rwl = rwl << data4; }
+:shr rwn,rwm is op=0x6c; rwn & rwm { rwn = rwn >> rwm; }
+:shr rwl,"#"^data4 is op=0x7c; data4 & rwl { rwl = rwl >> data4; }
+:ashr rwn,rwm is op=0xac; rwn & rwm { rwn = rwn s>> rwm; }
+:ashr rwl,"#"^data4 is op=0xbc; data4 & rwl { rwl = rwl s>> data4; }
+
+################################################################
+# Bit instructions
+################################################################
+
+:bclr bo1^"."^ophq is opl=0xe & ophq; bo1 { operation(); }
+:bset bo1^"."^ophq is opl=0xf & ophq; bo1 { operation(); }
+
+# BCMP & co: byte 1 is the source word Q, byte 2 the destination Z,
+# byte 3 "qz".
+:bcmp bo2^"."^b3lo,bo1^"."^b3hi is op=0x2a; bo1 & b1; bo2 & b2; b3hi & b3lo { operation(); }
+:bmovn bo2^"."^b3lo,bo1^"."^b3hi is op=0x3a; bo1 & b1; bo2 & b2; b3hi & b3lo { operation(); }
+:bmov bo2^"."^b3lo,bo1^"."^b3hi is op=0x4a; bo1 & b1; bo2 & b2; b3hi & b3lo { operation(); }
+:bor bo2^"."^b3lo,bo1^"."^b3hi is op=0x5a; bo1 & b1; bo2 & b2; b3hi & b3lo { operation(); }
+:band bo2^"."^b3lo,bo1^"."^b3hi is op=0x6a; bo1 & b1; bo2 & b2; b3hi & b3lo { operation(); }
+:bxor bo2^"."^b3lo,bo1^"."^b3hi is op=0x7a; bo1 & b1; bo2 & b2; b3hi & b3lo { operation(); }
+
+# BFLDL bitoff,#mask,#data: 0A QQ mask data; BFLDH: 1A QQ data mask.
+:bfldl bo1,"#"^b2,"#"^b3 is op=0x0a; bo1; b2; b3 { operation(); }
+:bfldh bo1,"#"^b3,"#"^b2 is op=0x1a; bo1; b2; b3 { operation(); }
+
+# JB & co: byte 1 the bit word, byte 2 the displacement, byte 3 "q0".
+:jb bo1^"."^b3hi,rel2 is op=0x8a; bo1 & b1; rel2 & b2; b3hi & b3lo=0 { if (bo1 != 0) goto rel2; }
+:jnb bo1^"."^b3hi,rel2 is op=0x9a; bo1 & b1; rel2 & b2; b3hi & b3lo=0 { if (bo1 == 0) goto rel2; }
+:jbc bo1^"."^b3hi,rel2 is op=0xaa; bo1 & b1; rel2 & b2; b3hi & b3lo=0 { if (bo1 != 0) goto rel2; }
+:jnbs bo1^"."^b3hi,rel2 is op=0xba; bo1 & b1; rel2 & b2; b3hi & b3lo=0 { if (bo1 == 0) goto rel2; }
+
+################################################################
+# Jumps, calls, returns
+################################################################
+
+:jmpr "cc_UC",rel1 is op=0x0d; rel1 { goto rel1; }
+:jmpr ccj,rel1 is opl=0xd & ccj; rel1 { if (ccj) goto rel1; }
+
+:jmpa "cc_UC",caddr is op=0xea; cc=0 & ccx=0 & ccres1=0 & pminus=0; caddr { goto caddr; }
+:jmpa cca,caddr is op=0xea; cca & ccres1=0 & pminus=0; caddr { if (cca) goto caddr; }
+:jmpa- cca,caddr is op=0xea; cca & ccres1=0 & pminus=1; caddr { if (cca) goto caddr; }
+:calla "cc_UC",caddr is op=0xca; cc=0 & ccx=0 & ccres=0 & pminus=0; caddr { SP = SP - 2; *[ram]:2 SP = inst_next:2; call caddr; }
+:calla cca,caddr is op=0xca; cca & ccres=0 & pminus=0; caddr { if (!cca) goto inst_next; SP = SP - 2; *[ram]:2 SP = inst_next:2; call caddr; }
+:calla- cca,caddr is op=0xca; cca & ccres=0 & pminus=1; caddr { if (!cca) goto inst_next; SP = SP - 2; *[ram]:2 SP = inst_next:2; call caddr; }
+
+:jmps far is op=0xfa; far { goto far; }
+:calls far is op=0xda; far { call far; }
+
+:jmpi ccs,[rwl] is op=0x9c; ccs & rwl { if (!ccs) goto inst_next; local t:3 = (inst_start & 0xff0000) | zext(rwl); goto [t]; }
+:calli ccs,[rwl] is op=0xab; ccs & rwl { if (!ccs) goto inst_next; local t:3 = (inst_start & 0xff0000) | zext(rwl); call [t]; }
+
+:callr rel1 is op=0xbb; rel1 { SP = SP - 2; *[ram]:2 SP = inst_next:2; call rel1; }
+:pcall regw,caddr is op=0xe2; regw; caddr { SP = SP - 2; *[ram]:2 SP = regw; call caddr; }
+
+:trap "#"^trap7 is op=0x9b; trap7 & trapz=0 { operation(); }
+
+:ret is op=0xcb; b1 { return [SP]; }
+:rets is op=0xdb; b1 { return [SP]; }
+:retp regw is op=0xeb; regw { return [SP]; }
+:reti is op=0xfb; b1=0x88 { return [SP]; }
+
+################################################################
+# System control
+################################################################
+
+:nop is op=0xcc; b1 { }
+:sbrk is op=0x8c; b1 { operation(); }
+:srst is op=0xb7; b1=0x48; b2=0xb7; b3=0xb7 { operation(); }
+:idle is op=0x87; b1=0x78; b2=0x87; b3=0x87 { operation(); }
+:pwrdn is op=0x97; b1=0x68; b2=0x97; b3=0x97 { operation(); }
+:srvwdt is op=0xa7; b1=0x58; b2=0xa7; b3=0xa7 { operation(); }
+:diswdt is op=0xa5; b1=0x5a; b2=0xa5; b3=0xa5 { operation(); }
+:enwdt is op=0x85; b1=0x7a; b2=0x85; b3=0x85 { operation(); }
+:einit is op=0xb5; b1=0x4a; b2=0xb5; b3=0xb5 { operation(); }
+
+# ATOMIC/EXTR #irang2: D1 with byte 1 "ss##0000".
+irang2: "#"^n is irang [ n = irang + 1; ] { export *[const]:1 n; }
+:atomic irang2 is op=0xd1; ext2=0 & irang2 & b1lo=0 { operation(); }
+:extr irang2 is op=0xd1; ext2=2 & irang2 & b1lo=0 { operation(); }
+
+# EXTS/EXTP/EXTSR/EXTPR Rwm,#irang2: DC with byte 1 "ss##mmmm".
+:exts b1rw,irang2 is op=0xdc; ext2=0 & irang2 & b1rw { operation(); }
+:extp b1rw,irang2 is op=0xdc; ext2=1 & irang2 & b1rw { operation(); }
+:extsr b1rw,irang2 is op=0xdc; ext2=2 & irang2 & b1rw { operation(); }
+:extpr b1rw,irang2 is op=0xdc; ext2=3 & irang2 & b1rw { operation(); }
+
+# ... #seg,#irang2 / #pag,#irang2: D7 with byte 1 "ss##0000".
+:exts "#"^b2,irang2 is op=0xd7; ext2=0 & irang2 & b1lo=0; b2; b3=0 { operation(); }
+:extp "#"^w16,irang2 is op=0xd7; ext2=1 & irang2 & b1lo=0; w16 { operation(); }
+:extsr "#"^b2,irang2 is op=0xd7; ext2=2 & irang2 & b1lo=0; b2; b3=0 { operation(); }
+:extpr "#"^w16,irang2 is op=0xd7; ext2=3 & irang2 & b1lo=0; w16 { operation(); }

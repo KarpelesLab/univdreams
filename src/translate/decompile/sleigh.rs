@@ -17,6 +17,10 @@ const BLOCK: usize = 512;
 /// decoder ([`crate::arch::ia64`]) reads, not SLEIGH.
 pub const IA64: &str = "IA-64:LE:64:bundles";
 
+/// The SLEIGH language for the Infineon/Siemens C166 family (C166,
+/// C167, ST10, XC16x): its id, for callers that detect such code.
+pub const C166: &str = "C166:LE:24:default";
+
 /// The SLEIGH language for an ELF file's `e_machine`, class and byte
 /// order, if one is embedded and compiles.
 #[must_use]
@@ -49,6 +53,9 @@ pub fn elf_language(machine: u16, is_64: bool, big_endian: bool) -> Option<&'sta
         (165, _) => "8051:BE:16:default",
         (167, _) => e("NDS32:BE:32:default", "NDS32:LE:32:default"),
         (185, _) => "avr32:BE:32:default",
+        (166, _) => C166,
+        // EM_M32R, and EM_CYGNUS_M32R from before it was assigned.
+        (88 | 0x9041, _) if big_endian => "M32R:BE:32:default",
         (220, _) => "z80:LE:16:default",
         (243, false) => "RISCV:LE:32:default",
         (243, true) => "RISCV:LE:64:default",
@@ -132,6 +139,8 @@ pub fn named_language(arch: &str) -> Option<&str> {
         "ia64" | "ia-64" | "itanium" => IA64,
         "s390" | "s390_31" => "s390:BE:32:default",
         "s390x" | "zarch" | "systemz" => "s390:BE:64:default",
+        "c166" | "c167" | "st10" | "xc16x" | "xe16x" => C166,
+        "m32r" | "m32rx" | "m32r2" => "M32R:BE:32:default",
         _ => return None,
     })
 }
@@ -376,6 +385,10 @@ mod tests {
         assert_eq!(named_language("ARM:BE:32:v7"), Some("ARM:BE:32:v7"));
         assert_eq!(named_language("alpha"), Some("21264:LE:64:unix"));
         assert_eq!(elf_language(0x9026, true, false), Some("21264:LE:64:unix"));
+        assert_eq!(elf_language(166, false, false), Some(C166));
+        assert_eq!(named_language("st10"), Some(C166));
+        assert_eq!(elf_language(88, false, true), Some("M32R:BE:32:default"));
+        assert_eq!(elf_language(88, false, false), None);
     }
 
     #[cfg(feature = "sleigh")]

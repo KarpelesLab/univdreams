@@ -157,7 +157,16 @@ pub struct Language {
     pub def: LanguageDef,
     sleigh: SleighData,
     initial_ctx: u128,
+    /// The [`HALFSLOT`] context field, if the language has one.
+    halfslot: Option<crate::sleigh::runtime::ContextField>,
 }
+
+/// Context field that univdreams' own specs (M32R) use for "this
+/// instruction starts in the second halfword of a word". Ghidra flows it
+/// from one instruction to the next with `globalset`; the decoder here
+/// sets it from the address itself, so bytes that don't decode can't
+/// put the code after them out of step.
+pub const HALFSLOT: &str = "halfslot";
 
 impl std::fmt::Debug for Language {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -218,10 +227,12 @@ fn compile(id: &str) -> Result<Language, String> {
             field.field.set(&mut initial_ctx, val);
         }
     }
+    let halfslot = sleigh.get_context_field(HALFSLOT);
     Ok(Language {
         def,
         sleigh,
         initial_ctx,
+        halfslot,
     })
 }
 
@@ -303,6 +314,11 @@ impl Disassembler<'_> {
         const WINDOW: usize = 64;
         let bytes = &bytes[..bytes.len().min(WINDOW)];
         let sleigh = &self.lang.sleigh;
+        if let Some(field) = self.lang.halfslot {
+            field
+                .field
+                .set(&mut self.runtime.context, i64::from(addr & 2 != 0));
+        }
         let insn = self.runtime.decode(sleigh, addr, bytes)?;
         let mut len = usize::try_from(insn.inst_next.checked_sub(insn.inst_start)?).ok()?;
         // With delay slots ignored, the engine counts the slot as one
@@ -447,6 +463,84 @@ mod tests {
         let code = [0x0b, 0x00, 0x09, 0x00];
         assert_eq!(d.decode(&code, 0x1000), Some((2, "rts".to_string())));
         assert_eq!(d.decode(&code[2..], 0x1002), Some((2, "nop".to_string())));
+    }
+
+    /// Decode `code` with `id` from `addr`: each instruction's length and
+    /// text.
+    fn listing(id: &str, code: &[u8], addr: u64) -> Vec<(usize, String)> {
+        let lang = language(id).unwrap_or_else(|e| panic!("{id}: {e}"));
+        let mut d = lang.disassembler();
+        let mut out = Vec::new();
+        let mut off = 0;
+        while off < code.len() {
+            let (len, text) = d
+                .decode(&code[off..], addr + off as u64)
+                .unwrap_or_else(|| panic!("{id}: {:02x?} doesn't decode", &code[off..]));
+            out.push((len, text));
+            off += len;
+        }
+        out
+    }
+
+    #[test]
+    fn c166_decodes() {
+        // mov r4,#0x1234 ; jmpr cc_NZ,+2 words ; bset psw.11 ;
+        // mov [r0+#0x8],r10 ; calls 0x82,0x4 ; extp r5,#2 ; rets
+        let code = [
+            0xe6, 0xf4, 0x34, 0x12, 0x3d, 0x02, 0xbf, 0x88, 0xc4, 0xa0, 0x08, 0x00, 0xda, 0x82,
+            0x04, 0x00, 0xdc, 0x55, 0xdb, 0x00,
+        ];
+        let got = listing("C166:LE:24:default", &code, 0x80_0000);
+        let want = [
+            (4, "mov r4,#0x1234"),
+            (2, "jmpr cc_NZ,0x80000a"),
+            (2, "bset psw.11"),
+            (4, "mov [r0+#0x8],r10"),
+            (4, "calls 0x820004"),
+            (2, "extp r5,#0x2"),
+            (2, "rets"),
+        ];
+        let got: Vec<(usize, &str)> = got.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        assert_eq!(got, want);
+        // A byte constraint after an operand: MOVB reg,#data8 needs a zero
+        // fourth byte.
+        let lang = language("C166:LE:24:default").unwrap();
+        assert_eq!(
+            lang.disassembler().decode(&[0xe7, 0xf8, 0xff, 0x01], 0),
+            None
+        );
+    }
+
+    #[test]
+    fn m32r_decodes() {
+        // ld24 r0,#0x1234 ; [mv r1,r2 || add r3,r4] ; bra 0x0 ; ld r5,@(8,sp)
+        // ; jmp lr -> nop
+        let code = [
+            0xe0, 0x00, 0x12, 0x34, 0x11, 0x82, 0x83, 0xa4, 0x7f, 0xfe, 0x70, 0x00, 0xa5, 0xcf,
+            0x00, 0x08, 0x1f, 0xce, 0x70, 0x00,
+        ];
+        let got = listing("M32R:BE:32:default", &code, 0);
+        let want = [
+            (4, "ld24 r0,#0x1234"),
+            (2, "mv r1,r2"),
+            (2, "add r3,r4"),
+            (2, "bra 0x0"),
+            (2, "nop"),
+            (4, "ld r5,@(0x8,sp)"),
+            (2, "jmp lr"),
+            (2, "nop"),
+        ];
+        let got: Vec<(usize, &str)> = got.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        assert_eq!(got, want);
+        // The second slot is 16-bit whatever its first bit says; a word
+        // starting with it set is one 32-bit instruction.
+        let lang = language("M32R:BE:32:default").unwrap();
+        let mut d = lang.disassembler();
+        assert_eq!(d.decode(&[0x83, 0xa4], 2), Some((2, "add r3,r4".into())));
+        assert_eq!(
+            d.decode(&[0x83, 0xa4, 0, 0], 0),
+            Some((4, "add3 r3,r4,#0x0".into()))
+        );
     }
 
     #[test]

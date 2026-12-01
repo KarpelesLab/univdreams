@@ -1,0 +1,94 @@
+# ADD / ADDB
+:add rwn,rwm is op=0x00; rwn & rwm { }
+:addb rbn,rbm is op=0x01; rbn & rbm { }
+:add regw,mem is op=0x02; regw; mem { }
+:addb regb,mem is op=0x03; regb; mem { }
+:add mem,regw is op=0x04; regw; mem { }
+:addb mem,regb is op=0x05; regb; mem { }
+:add regw,"#"^imm16 is op=0x06; regw; imm16 { }
+:addb regb,"#"^imm8 is op=0x07; regb & b1; imm8; b3=0 { }
+:add rwn,src8w is op=0x08; rwn & src8w { }
+:addb rbn,src8b is op=0x09; rbn & src8b { }
+
+# ADDC / ADDCB
+:addc rwn,rwm is op=0x10; rwn & rwm { }
+:addcb rbn,rbm is op=0x11; rbn & rbm { }
+:addc regw,mem is op=0x12; regw; mem { }
+:addcb regb,mem is op=0x13; regb; mem { }
+:addc mem,regw is op=0x14; regw; mem { }
+:addcb mem,regb is op=0x15; regb; mem { }
+:addc regw,"#"^imm16 is op=0x16; regw; imm16 { }
+:addcb regb,"#"^imm8 is op=0x17; regb & b1; imm8; b3=0 { }
+:addc rwn,src8w is op=0x18; rwn & src8w { }
+:addcb rbn,src8b is op=0x19; rbn & src8b { }
+
+# SUB / SUBB
+:sub rwn,rwm is op=0x20; rwn & rwm { }
+:subb rbn,rbm is op=0x21; rbn & rbm { }
+:sub regw,mem is op=0x22; regw; mem { }
+:subb regb,mem is op=0x23; regb; mem { }
+:sub mem,regw is op=0x24; regw; mem { }
+:subb mem,regb is op=0x25; regb; mem { }
+:sub regw,"#"^imm16 is op=0x26; regw; imm16 { }
+:subb regb,"#"^imm8 is op=0x27; regb & b1; imm8; b3=0 { }
+:sub rwn,src8w is op=0x28; rwn & src8w { }
+:subb rbn,src8b is op=0x29; rbn & src8b { }
+
+# SUBC / SUBCB
+:subc rwn,rwm is op=0x30; rwn & rwm { }
+:subcb rbn,rbm is op=0x31; rbn & rbm { }
+:subc regw,mem is op=0x32; regw; mem { }
+:subcb regb,mem is op=0x33; regb; mem { }
+:subc mem,regw is op=0x34; regw; mem { }
+:subcb mem,regb is op=0x35; regb; mem { }
+:subc regw,"#"^imm16 is op=0x36; regw; imm16 { }
+:subcb regb,"#"^imm8 is op=0x37; regb & b1; imm8; b3=0 { }
+:subc rwn,src8w is op=0x38; rwn & src8w { }
+:subcb rbn,src8b is op=0x39; rbn & src8b { }
+
+# CMP / CMPB
+:cmp rwn,rwm is op=0x40; rwn & rwm { }
+:cmpb rbn,rbm is op=0x41; rbn & rbm { }
+:cmp regw,mem is op=0x42; regw; mem { }
+:cmpb regb,mem is op=0x43; regb; mem { }
+:cmp regw,"#"^imm16 is op=0x46; regw; imm16 { }
+:cmpb regb,"#"^imm8 is op=0x47; regb & b1; imm8; b3=0 { }
+:cmp rwn,src8w is op=0x48; rwn & src8w { }
+:cmpb rbn,src8b is op=0x49; rbn & src8b { }
+
+# XOR / XORB
+:xor rwn,rwm is op=0x50; rwn & rwm { }
+:xorb rbn,rbm is op=0x51; rbn & rbm { }
+:xor regw,mem is op=0x52; regw; mem { }
+:xorb regb,mem is op=0x53; regb; mem { }
+:xor mem,regw is op=0x54; regw; mem { }
+:xorb mem,regb is op=0x55; regb; mem { }
+:xor regw,"#"^imm16 is op=0x56; regw; imm16 { }
+:xorb regb,"#"^imm8 is op=0x57; regb & b1; imm8; b3=0 { }
+:xor rwn,src8w is op=0x58; rwn & src8w { }
+:xorb rbn,src8b is op=0x59; rbn & src8b { }
+
+# AND / ANDB
+:and rwn,rwm is op=0x60; rwn & rwm { }
+:andb rbn,rbm is op=0x61; rbn & rbm { }
+:and regw,mem is op=0x62; regw; mem { }
+:andb regb,mem is op=0x63; regb; mem { }
+:and mem,regw is op=0x64; regw; mem { }
+:andb mem,regb is op=0x65; regb; mem { }
+:and regw,"#"^imm16 is op=0x66; regw; imm16 { }
+:andb regb,"#"^imm8 is op=0x67; regb & b1; imm8; b3=0 { }
+:and rwn,src8w is op=0x68; rwn & src8w { }
+:andb rbn,src8b is op=0x69; rbn & src8b { }
+
+# OR / ORB
+:or rwn,rwm is op=0x70; rwn & rwm { }
+:orb rbn,rbm is op=0x71; rbn & rbm { }
+:or regw,mem is op=0x72; regw; mem { }
+:orb regb,mem is op=0x73; regb; mem { }
+:or mem,regw is op=0x74; regw; mem { }
+:orb mem,regb is op=0x75; regb; mem { }
+:or regw,"#"^imm16 is op=0x76; regw; imm16 { }
+:orb regb,"#"^imm8 is op=0x77; regb & b1; imm8; b3=0 { }
+:or rwn,src8w is op=0x78; rwn & src8w { }
+:orb rbn,src8b is op=0x79; rbn & src8b { }
+

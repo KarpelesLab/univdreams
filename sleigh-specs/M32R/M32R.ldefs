@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<language_definitions>
+  <language processor="M32R"
+            endian="big"
+            size="32"
+            variant="default"
+            version="1.0"
+            slafile="M32R.sla"
+            processorspec="M32R.pspec"
+            id="M32R:BE:32:default">
+    <description>Renesas M32R, M32RX and M32R2 big endian</description>
+    <compiler name="default" spec="M32R.cspec" id="default"/>
+  </language>
+</language_definitions>

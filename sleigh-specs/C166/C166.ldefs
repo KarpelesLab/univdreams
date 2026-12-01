@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<language_definitions>
+  <language processor="C166"
+            endian="little"
+            size="24"
+            variant="default"
+            version="1.0"
+            slafile="C166.sla"
+            processorspec="C166.pspec"
+            id="C166:LE:24:default">
+    <description>Infineon/Siemens C166, C167, ST10 and XC16x base instruction set</description>
+    <compiler name="default" spec="C166.cspec" id="default"/>
+  </language>
+</language_definitions>

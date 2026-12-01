@@ -39,6 +39,8 @@ fn elf_of_an_undecoded_architecture() {
         ("sqrt-gcc13-O0", 75, "vax", false),
         ("sqrt-gcc13-O0-m32", 40, "arm", true),
         ("loops-gcc14-O0-m32", 8, "mips", true),
+        // EM_XC16X: univdreams' own C166 spec.
+        ("loops-gcc14-O0-m32", 166, "c166", true),
     ] {
         let text = elf_round_trip(&with_machine(fixture(name), machine));
         assert!(text.contains(&format!("arch: \"{arch}\"")), "{name}");
@@ -69,6 +71,22 @@ fn headerless_bytes() {
         lower_to_raw(&parse(&text).unwrap()).unwrap(),
         Vec::<u8>::new()
     );
+}
+
+#[test]
+fn headerless_code_of_univdreams_specs() {
+    // Arbitrary bytes read as C166 or M32R code (and under the CLI's
+    // other names for them): every instruction keeps its bytes, and the
+    // module's arch name finds a codec when compiling back.
+    let bytes: Vec<u8> = (0..3_000u32)
+        .map(|i| (i * 7 + i / 13).to_le_bytes()[0])
+        .collect();
+    for arch in ["c166", "st10", "xc16x", "m32r", "m32rx"] {
+        let text = decompile_raw_opaque_to_text(&bytes, arch, 0x1_0000);
+        assert_eq!(text.contains("@asm("), cfg!(feature = "sleigh"), "{arch}");
+        let ast = parse(&text).unwrap_or_else(|e| panic!("parse: {e}"));
+        assert_eq!(lower_to_raw(&ast).expect("lower"), bytes, "{arch}");
+    }
 }
 
 #[test]

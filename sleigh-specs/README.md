@@ -33,3 +33,17 @@ under licenses compatible with this one.
   SystemZ target description (`llvm/lib/Target/SystemZ/*.td`, Apache
   License 2.0 with LLVM Exceptions, <https://llvm.org/LICENSE.txt>); the
   `.slaspec`, `.pspec` and `.ldefs` around it are univdreams'.
+
+These are written for univdreams itself (MIT, like the rest of the
+repository) from the processors' instruction set manuals, and checked
+instruction by instruction against GNU binutils' disassemblers (used
+only as a test oracle; no binutils code or tables are copied):
+
+- `C166/`: Infineon/Siemens C166, C167, ST10 and the XC16x base
+  instruction set (`C166:LE:24:default`).
+- `M32R/`: Renesas M32R, M32RX and M32R2, big-endian
+  (`M32R:BE:32:default`). Its `halfslot` context field marks the second
+  16-bit slot of a word; univdreams sets it from the address.
+
+They model semantics only for control flow and simple moves: their job
+is instruction lengths and readable text.
