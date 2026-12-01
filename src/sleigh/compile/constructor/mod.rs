@@ -12,6 +12,7 @@ use crate::sleigh::compile::{
     symbols::{Attachment, SymbolKind, SymbolTable, TableId},
 };
 
+pub(crate) use self::constraints::{PatternLen, PendingOffset};
 pub(crate) use self::disasm_actions::ContextAction;
 pub use self::semantics::Semantics;
 
@@ -48,6 +49,13 @@ pub(crate) struct Constructor {
     ///
     /// (Multiple constraint lists are generated as a result of OR expressions)
     pub constraints: Vec<Vec<Constraint>>,
+
+    /// univdreams: the length of the pattern each constraint list matches.
+    pub lengths: Vec<PatternLen>,
+
+    /// univdreams: constraints after a subtable, placed once every table is
+    /// complete.
+    pub pending: Vec<PendingOffset>,
 
     /// Modifications to the processor context that performed during the disassembly process
     pub disasm_actions: disasm_actions::DisasmActions,
@@ -107,7 +115,7 @@ fn build_with(
 ) -> Result<Constructor, String> {
     let mut scope = Scope::new(symbols);
 
-    let (constraints, decode_actions) = constraints::resolve(&mut scope, &constructor.constraint)?;
+    let resolved = constraints::resolve(&mut scope, &constructor.constraint)?;
 
     let disasm_actions = disasm_actions::resolve(&mut scope, &constructor.disasm_actions)?;
     let mut semantics = semantics::resolve(&mut scope, semantics)?;
@@ -120,8 +128,10 @@ fn build_with(
         display: display::resolve(ctx, &scope, constructor)?,
         subtables: scope.subtables,
         fields: scope.fields,
-        decode_actions,
-        constraints,
+        decode_actions: resolved.actions,
+        constraints: resolved.lists,
+        lengths: resolved.lengths,
+        pending: resolved.pending,
         disasm_actions,
         semantics,
         span: constructor.span,

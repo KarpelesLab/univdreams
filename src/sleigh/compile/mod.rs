@@ -3,7 +3,7 @@ use std::{collections::HashMap, path::Path};
 use crate::sleigh::parse::{Parser, ast};
 use crate::sleigh::runtime::{
     AttachmentIndex, Constructor, ConstructorDebugInfo, DecodeAction, DisplaySegment,
-    NamedRegister, RegisterAlias, RegisterAttachment, SleighData, StrIndex,
+    NamedRegister, RegisterAlias, RegisterAttachment, SleighData, StrIndex, matcher::Constraint,
 };
 
 pub use crate::sleigh::parse::resolve_dependencies;
@@ -58,6 +58,8 @@ pub fn build_inner(mut parser: Parser, verbose: bool) -> Result<SleighData, Stri
                 flow: entry.flow,
             });
     }
+
+    place_constraints(&mut symbols)?;
 
     for constructor in &symbols.constructors {
         add_constructor(constructor, &mut ctx, &symbols);
@@ -393,6 +395,81 @@ fn resolve_item(ctx: &mut Context, syms: &mut SymbolTable, item: ast::Item) -> R
     Ok(())
 }
 
+/// univdreams: the length of each table's patterns, in bytes: `None` when
+/// its constructors differ in length. As in Ghidra's
+/// `SubtableSymbol::buildPattern`, tables are visited in order, and a table
+/// that refers back to one still being visited counts it as empty.
+fn table_lengths(symbols: &SymbolTable) -> Vec<Option<u32>> {
+    #[derive(Clone, Copy)]
+    enum State {
+        Unvisited,
+        Visiting,
+        Done(Option<u32>),
+    }
+
+    fn visit(symbols: &SymbolTable, state: &mut [State], table: usize) -> Option<u32> {
+        match state[table] {
+            State::Done(len) => return len,
+            State::Visiting => return Some(0),
+            State::Unvisited => {}
+        }
+        state[table] = State::Visiting;
+        let mut len = None;
+        let mut fixed = true;
+        for &id in &symbols.tables[table].constructors {
+            for pattern in &symbols.constructors[id as usize].lengths {
+                let this = pattern.eval(&mut |t| visit(symbols, state, t as usize));
+                match (this, len) {
+                    (None, _) => fixed = false,
+                    (Some(x), None) => len = Some(x),
+                    (Some(x), Some(y)) => fixed &= x == y,
+                }
+            }
+        }
+        let len = len.filter(|_| fixed);
+        state[table] = State::Done(len);
+        len
+    }
+
+    let mut state = vec![State::Unvisited; symbols.tables.len()];
+    (0..symbols.tables.len())
+        .map(|table| visit(symbols, &mut state, table))
+        .collect()
+}
+
+/// univdreams: places the token constraints that follow a subtable in a `;`
+/// sequence after that subtable. Ghidra (`TokenPattern::doCat`) puts them
+/// after the subtable's tokens, and rejects them ("Interior ellipsis in
+/// pattern") when the subtable's constructors differ in length.
+fn place_constraints(symbols: &mut SymbolTable) -> Result<(), String> {
+    if symbols.constructors.iter().all(|c| c.pending.is_empty()) {
+        return Ok(());
+    }
+    let lengths = table_lengths(symbols);
+    for i in 0..symbols.constructors.len() {
+        let pending = std::mem::take(&mut symbols.constructors[i].pending);
+        for entry in pending {
+            let offset = entry.offset.eval(&mut |t| lengths[t as usize]);
+            let offset = match offset.map(u8::try_from) {
+                Some(Ok(x)) => x,
+                _ => {
+                    return Err(format!(
+                        "{} Interior ellipsis in pattern: a constraint follows a subtable of variable length",
+                        symbols.format_span(&symbols.constructors[i].span)
+                    ));
+                }
+            };
+            let constructor = &mut symbols.constructors[i];
+            if let Some(Constraint::Token { token, .. }) =
+                constructor.constraints[entry.list].get_mut(entry.index)
+            {
+                token.offset = offset;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn add_constructor(
     constructor: &constructor::Constructor,
     ctx: &mut Context,
@@ -553,4 +630,61 @@ fn backtrack_with_offset() {
         .disasm(&sleigh)
         .expect("failed to disassembly instruction");
     assert_eq!(disasm, "instr b 0x1");
+}
+
+#[cfg(test)]
+fn decode_disasm(spec: &str, bytes: &[u8]) -> Option<(u64, String)> {
+    let sleigh = build_inner(crate::sleigh::parse::Parser::from_str(spec), true).unwrap();
+    let mut runtime = crate::sleigh::runtime::Runtime::new(0);
+    let next = runtime.decode(&sleigh, 0x0, bytes)?.inst_next;
+    Some((next, runtime.disasm(&sleigh)?.to_string()))
+}
+
+#[cfg(test)]
+static SUBTABLE_THEN_CONSTRAINT: &str = r#"
+    define endian=little;
+    define alignment=1;
+    define space ram type=ram_space size=4 default;
+    define space register type=register_space size=4;
+    define token t1(8) op=(0,7);
+    define token t2(16) imm=(0,15);
+    define token t3(8) tail=(0,7);
+
+    sub: "s" is op=0xaa unimpl
+    sub: "w"^imm is op=0xbb; imm unimpl
+    one: "o" is op=0xaa unimpl
+
+    :first one is op=1; one; tail=2 unimpl
+    :second one is op=1; one; tail=3 unimpl
+    :third one is one; tail=4 unimpl
+"#;
+
+#[test]
+fn constraint_after_fixed_subtable() {
+    // univdreams: a constraint after a subtable is checked after the
+    // subtable's byte (it was checked at its start, so none matched).
+    let spec = SUBTABLE_THEN_CONSTRAINT;
+    assert_eq!(
+        decode_disasm(spec, &[0x01, 0xaa, 0x03]),
+        Some((3, "second o".into()))
+    );
+    assert_eq!(
+        decode_disasm(spec, &[0x01, 0xaa, 0x02]),
+        Some((3, "first o".into()))
+    );
+    assert_eq!(
+        decode_disasm(spec, &[0xaa, 0x04]),
+        Some((2, "third o".into()))
+    );
+    assert_eq!(decode_disasm(spec, &[0xaa, 0x05]), None);
+}
+
+#[test]
+fn constraint_after_variable_subtable_is_rejected() {
+    // As in Ghidra ("Interior ellipsis in pattern"): `sub` is 1 or 3 bytes.
+    let spec = format!("{SUBTABLE_THEN_CONSTRAINT}\n:fourth sub is op=5; sub; tail=1 unimpl\n");
+    let Err(err) = build_inner(crate::sleigh::parse::Parser::from_str(&spec), false) else {
+        panic!("built");
+    };
+    assert!(err.contains("Interior ellipsis"), "{err}");
 }

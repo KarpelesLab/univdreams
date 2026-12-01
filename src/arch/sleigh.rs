@@ -483,6 +483,32 @@ mod tests {
     }
 
     #[test]
+    fn constraints_after_a_prefix_subtable() {
+        // A constraint after a subtable (`PAGE2; op=0x22`, `op0_8=0xdd;
+        // op0_8=0xcb; ixMem8; op0_8=0xde`) is checked past the subtable's
+        // bytes; it was checked at the subtable's start, so these didn't
+        // decode.
+        let got = listing(
+            "6809:BE:16:default",
+            &[
+                0x10, 0x22, 0x00, 0x10, 0x10, 0x8e, 0x12, 0x34, 0x11, 0x83, 0x00, 0x01,
+            ],
+            0,
+        );
+        let want = [(4, "LBHI 0x14"), (4, "LDY #0x1234"), (4, "CMPU #0x1")];
+        let got: Vec<(usize, &str)> = got.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        assert_eq!(got, want);
+        let got = listing(
+            "z80:LE:16:default",
+            &[0xdd, 0xcb, 0x02, 0xde, 0xfd, 0xcb, 0x00, 0x7e],
+            0,
+        );
+        let want = [(4, "SET 0x3,(IX+0x2)"), (4, "BIT 0x7,(IY+0x0)")];
+        let got: Vec<(usize, &str)> = got.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
     fn c166_decodes() {
         // mov r4,#0x1234 ; jmpr cc_NZ,+2 words ; bset psw.11 ;
         // mov [r0+#0x8],r10 ; calls 0x82,0x4 ; extp r5,#2 ; rets
