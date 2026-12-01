@@ -799,6 +799,8 @@ fn option_rom_images() {
     for want in [
         "format: \"pci_rom\"",
         "arch: \"x86_16\"",
+        // The legacy image's code, entered after its header.
+        "fn entry() {\n        @asm(\"jmp 0016h\", [0xe9, 0x10, 0x00])",
         "codec: \"efi\"",
         "format: \"pe\"",
         "pad_fill: 0x0",

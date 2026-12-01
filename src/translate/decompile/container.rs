@@ -169,10 +169,25 @@ pub fn decompile_embedded(
     depth: usize,
     opaque: bool,
 ) -> UdFile {
+    decompile_entered(bytes, arch, load_addr, None, depth, opaque)
+}
+
+/// [`decompile_embedded`], a flat image's code entered at `entry` if a
+/// header says where.
+fn decompile_entered(
+    bytes: &[u8],
+    arch: Option<&str>,
+    load_addr: u64,
+    entry: Option<u64>,
+    depth: usize,
+    opaque: bool,
+) -> UdFile {
     // A payload whose CPU nothing names gets the one it looks like.
-    let flat = || match arch.filter(|&a| a != "unknown") {
-        Some(arch) => super::decompile_raw_opaque(bytes, arch, load_addr),
-        None => super::raw::decompile_raw_guessed(bytes, load_addr).0,
+    let arch_named = arch.filter(|&a| a != "unknown");
+    let flat = || match (arch_named, entry) {
+        (_, Some(entry)) => super::raw::decompile_raw_entry(bytes, arch_named, load_addr, entry),
+        (Some(arch), None) => super::decompile_raw_opaque(bytes, arch, load_addr),
+        (None, None) => super::raw::decompile_raw_guessed(bytes, load_addr).0,
     };
     if opaque {
         return super::raw::decompile_raw_opaque(bytes, "unknown", load_addr);
@@ -280,19 +295,33 @@ impl Builder<'_> {
     /// Add payload `name` like [`Builder::part`], a flat image of
     /// `arch` unless `--arch` said otherwise.
     fn part_of_arch(&mut self, name: &str, addr: u64, bytes: &[u8], arch: Option<&str>) {
+        self.entered_part(name, addr, bytes, arch, None);
+    }
+
+    /// Add payload `name` like [`Builder::part_of_arch`], code a header
+    /// says is entered at `entry`.
+    fn entered_part(
+        &mut self,
+        name: &str,
+        addr: u64,
+        bytes: &[u8],
+        arch: Option<&str>,
+        entry: Option<u64>,
+    ) {
         let arch = self.arch.or(arch);
-        let inner = decompile_embedded(bytes, arch, addr, self.depth, self.opaque);
+        let inner = decompile_entered(bytes, arch, addr, entry, self.depth, self.opaque);
         self.push(name, addr, inner);
     }
 
     /// Add `bytes` as part `name`, a flat image of `arch` (unless
-    /// `--arch` said otherwise) at `addr`, not looked into further.
-    fn flat_part(&mut self, name: &str, addr: u64, bytes: &[u8], arch: &str) {
+    /// `--arch` said otherwise) at `addr` entered at `entry`, not
+    /// looked into further.
+    fn flat_part(&mut self, name: &str, addr: u64, bytes: &[u8], arch: &str, entry: u64) {
         let arch = self.arch.unwrap_or(arch);
         let inner = if self.opaque {
             super::raw::decompile_raw_opaque(bytes, "unknown", addr)
         } else {
-            super::decompile_raw_opaque(bytes, arch, addr)
+            super::raw::decompile_raw_entry(bytes, Some(arch), addr, entry)
         };
         self.push(name, addr, inner);
     }

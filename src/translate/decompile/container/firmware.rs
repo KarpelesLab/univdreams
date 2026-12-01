@@ -382,7 +382,8 @@ pub(super) fn pci_rom(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
             None | Some(r::CODE_X86) => "x86_16",
             _ => "unknown",
         };
-        b.flat_part(&name, 0, img.bytes, arch);
+        // The init entry point follows the 55 AA signature and length.
+        b.flat_part(&name, 0, img.bytes, arch, 3);
         e.push(field("part", Value::String(name)));
         list.push(Value::Block(e));
     }

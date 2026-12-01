@@ -59,7 +59,8 @@ fn file_fields(b: &mut Builder, e: &mut Vec<Field>, f: &File, name: &str, arch: 
     }
     let (attrs, attr_rest) = c::attributes(f.attributes);
     let mut compression = c::COMPRESS_NONE;
-    let mut load = None;
+    // A stage's load address and entry point.
+    let mut stage: Option<(u64, u64)> = None;
     let mut list = Vec::new();
     for &(tag, data) in &attrs {
         let mut a = Vec::new();
@@ -72,7 +73,7 @@ fn file_fields(b: &mut Builder, e: &mut Vec<Field>, f: &File, name: &str, arch: 
             }
             c::TAG_STAGEHEADER if data.len() == 16 => {
                 let addr = u64::from_be_bytes(data[..8].try_into().expect("8 bytes"));
-                load = Some(addr);
+                stage = Some((addr, addr.wrapping_add(u64::from(word(8)))));
                 a.push(int("load", addr));
                 a.push(int("entry_offset", word(8)));
                 a.push(int("memlen", word(12)));
@@ -106,9 +107,10 @@ fn file_fields(b: &mut Builder, e: &mut Vec<Field>, f: &File, name: &str, arch: 
             compression,
             data,
             name,
-            load.unwrap_or(0),
+            stage.map_or(0, |s| s.0),
             arch,
-            load.is_some(),
+            stage.is_some(),
+            stage.map(|s| s.1),
         );
         // The decompressed size is derived from the data when it matches.
         if let (Some(len), Some(Value::List(l))) = (
@@ -145,8 +147,8 @@ fn file_fields(b: &mut Builder, e: &mut Vec<Field>, f: &File, name: &str, arch: 
         }
         _ if data.len() <= super::INLINE_BLOB => e.push(field("data", byte_list(data))),
         _ => {
-            match load {
-                Some(addr) => b.part_of_arch(name, addr, data, arch),
+            match stage {
+                Some((addr, entry)) => b.entered_part(name, addr, data, arch, Some(entry)),
                 None => b.part(name, 0, data),
             }
             e.push(field("data", Value::String(name.into())));
@@ -179,6 +181,7 @@ fn compressed(
     addr: u64,
     arch: Option<&str>,
     code: bool,
+    entry: Option<u64>,
 ) -> Option<usize> {
     let out = c::decompress(compression, stream)?;
     let codec = if compression == c::COMPRESS_LZMA {
@@ -195,7 +198,7 @@ fn compressed(
     if out.len() > MAX_VIEW {
         b.raw_part(name, &out);
     } else if code {
-        b.part_of_arch(name, addr, &out, arch);
+        b.entered_part(name, addr, &out, arch, entry);
     } else {
         b.part(name, addr, &out);
     }
@@ -224,9 +227,21 @@ fn legacy_stage(
         int("memlen", h.memlen),
     ];
     if h.compression == c::COMPRESS_NONE {
-        b.part_of_arch(name, h.load, body, arch);
+        b.entered_part(name, h.load, body, arch, Some(h.entry));
         s.push(field("data", Value::String(name.into())));
-    } else if compressed(b, &mut s, h.compression, body, name, h.load, arch, true).is_none() {
+    } else if compressed(
+        b,
+        &mut s,
+        h.compression,
+        body,
+        name,
+        h.load,
+        arch,
+        true,
+        Some(h.entry),
+    )
+    .is_none()
+    {
         return false;
     }
     e.push(field("stage", Value::Block(s)));
@@ -276,7 +291,18 @@ fn payload(
                 b.part(&part, s.load_addr, d);
             }
             f.push(field("data", Value::String(part)));
-        } else if compressed(b, &mut f, s.compression, d, &part, s.load_addr, arch, code).is_none()
+        } else if compressed(
+            b,
+            &mut f,
+            s.compression,
+            d,
+            &part,
+            s.load_addr,
+            arch,
+            code,
+            None,
+        )
+        .is_none()
         {
             b.raw_part(&part, d);
             f.push(field("raw", Value::String(part)));
