@@ -688,3 +688,36 @@ fn constraint_after_variable_subtable_is_rejected() {
     };
     assert!(err.contains("Interior ellipsis"), "{err}");
 }
+
+#[test]
+fn exported_address_shows_unsigned() {
+    // univdreams: a branch target exported as an address shows as Ghidra
+    // shows it, wrapped to the space and unsigned (was `-0x2`); a constant
+    // export, or a field not exported, keeps its sign.
+    let spec = r#"
+    define endian=little;
+    define alignment=1;
+    define space ram type=ram_space size=4 default;
+    define space register type=register_space size=4;
+    define token t1(8) op=(0,7);
+    define token t2(8) simm=(0,7) signed;
+    define token t3(32) abs=(0,31);
+
+    rel: addr is simm [ addr = inst_start + simm; ] { export *:4 addr; }
+    num: addr is simm [ addr = inst_start + simm; ] { export *[const]:4 addr; }
+    ab: abs".l" is abs { export *:4 abs; }
+
+    :b rel is op=1; rel unimpl
+    :n num is op=2; num unimpl
+    :s simm is op=3; simm unimpl
+    :j ab is op=4; ab unimpl
+    "#;
+    let text = |bytes: &[u8]| decode_disasm(spec, bytes).map(|x| x.1);
+    assert_eq!(text(&[0x01, 0xfe]), Some("b 0xfffffffe".into()));
+    assert_eq!(text(&[0x02, 0xfe]), Some("n -0x2".into()));
+    assert_eq!(text(&[0x03, 0xfe]), Some("s -0x2".into()));
+    assert_eq!(
+        text(&[0x04, 0x00, 0x10, 0x00, 0x80]),
+        Some("j 0x80001000.l".into())
+    );
+}

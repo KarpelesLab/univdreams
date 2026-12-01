@@ -7,6 +7,7 @@ pub(crate) fn resolve(
     ctx: &mut Context,
     scope: &Scope,
     constructor: &ast::Constructor,
+    address: Option<(u32, u8)>,
 ) -> Result<(u32, u32), String> {
     let mut display = vec![];
     if let Some(mnemonic) = &constructor.mnemonic {
@@ -15,6 +16,20 @@ pub(crate) fn resolve(
 
     for entry in &constructor.display {
         display.push(resolve_segment(ctx, scope, entry)?);
+    }
+
+    // univdreams: a constructor whose one operand shown is the field it
+    // exports as an address shows an address, as Ghidra does (it "fixes"
+    // the constant into the exported handle).
+    if let Some((field, size)) = address {
+        let mut operands = display
+            .iter_mut()
+            .filter(|x| matches!(x, DisplaySegment::Field(_) | DisplaySegment::Subtable(_)));
+        if let (Some(only), None) = (operands.next(), operands.next()) {
+            if *only == DisplaySegment::Field(field) {
+                *only = DisplaySegment::Address(field, size);
+            }
+        }
     }
 
     Ok(ctx.cache.add_display_segment(&display, &mut ctx.data))

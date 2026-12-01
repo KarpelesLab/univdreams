@@ -13,6 +13,14 @@ pub fn disasm_subtable(ctx: SubtableCtx, disasm: &mut String) -> Option<()> {
                 let value = ctx.locals()[*idx as usize];
                 disasm_field(ctx.data, value, field, disasm)?;
             }
+            DisplaySegment::Address(idx, size) => {
+                let value = ctx.locals()[*idx as usize] as u64;
+                let value = match size {
+                    1..8 => value & ((1u64 << (u32::from(*size) * 8)) - 1),
+                    _ => value,
+                };
+                write!(disasm, "{value:#x}").unwrap();
+            }
             DisplaySegment::Subtable(idx) => {
                 let ctx = ctx.visit_constructor(ctx.subtables()[*idx as usize]);
                 disasm_subtable(ctx, disasm)?;

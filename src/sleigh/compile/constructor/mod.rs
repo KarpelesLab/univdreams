@@ -4,7 +4,7 @@ use crate::sleigh::parse::ast;
 use crate::sleigh::runtime::{
     DecodeAction, Field, PatternExprOp, Token,
     matcher::Constraint,
-    semantics::{Local, PcodeTmp, SemanticAction, ValueSize},
+    semantics::{Export, Local, PcodeTmp, SemanticAction, ValueSize},
 };
 
 use crate::sleigh::compile::{
@@ -121,11 +121,20 @@ fn build_with(
     let mut semantics = semantics::resolve(&mut scope, semantics)?;
     semantics.temporaries = scope.temporaries.clone();
 
+    // univdreams: the field exported as an address, if any.
+    let address = match (semantics.export, semantics.export_addr_size) {
+        (Some(Export::RamRef(value, _)), Some(size)) if value.offset == 0 => match value.local {
+            Local::Field(field) => u8::try_from(size).ok().map(|size| (field, size)),
+            _ => None,
+        },
+        _ => None,
+    };
+
     Ok(Constructor {
         semantics_dropped: false,
         table,
         mnemonic: constructor.mnemonic.clone(),
-        display: display::resolve(ctx, &scope, constructor)?,
+        display: display::resolve(ctx, &scope, constructor, address)?,
         subtables: scope.subtables,
         fields: scope.fields,
         decode_actions: resolved.actions,

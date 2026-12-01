@@ -166,6 +166,10 @@ pub struct Semantics {
 
     /// The temporaries temporaries used in this statement.
     pub temporaries: Vec<PcodeTmp>,
+
+    /// univdreams: the size in bytes of the addresses of the space a
+    /// `RamRef` export points into.
+    pub export_addr_size: Option<ValueSize>,
 }
 
 impl Semantics {
@@ -617,6 +621,12 @@ impl<'a, 'b> Builder<'a, 'b> {
                 self.unimplemented();
             }
             ast::Statement::Export { value } => {
+                if let ast::PcodeExpr::Deref { space, .. } = value {
+                    let is_const = space.is_some_and(|x| x == self.scope.globals.const_ident);
+                    if !is_const {
+                        self.semantics.export_addr_size = Some(self.resolve_space(space)?.1);
+                    }
+                }
                 let export = match self.resolve_expr(value)? {
                     ExprValue::RamRef(value, size) => Export::RamRef(value, size),
                     ExprValue::RegisterRef(value, size) => Export::RegisterRef(value, size),

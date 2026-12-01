@@ -444,6 +444,10 @@ pub enum DisplaySegment {
     Literal(StrIndex),
     Field(LocalIndex),
     Subtable(LocalIndex),
+    /// univdreams: a field the constructor exports as an address, shown as
+    /// one (unsigned, wrapped to the space's `size` in bytes), as Ghidra's
+    /// `Constructor.printList` does.
+    Address(LocalIndex, u8),
 }
 
 pub enum AttachmentIndex {
