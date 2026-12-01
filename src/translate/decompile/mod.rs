@@ -1317,17 +1317,21 @@ pub struct VerifiedSource {
 /// [`decompile_verified`]'s result as source text, which is what `ud
 /// decompile` writes.
 ///
-/// Code without a lifter (SLEIGH listings, millions of lines in a
-/// large image) is checked from the text it was printed to, its AST
-/// dropped first, so the AST, its text and the parsed copy aren't all
-/// held at once.
+/// It is checked from the text it was printed to, its AST dropped
+/// first, so the AST, its text and the parsed copy aren't all held at
+/// once (millions of lines in a large image).
 pub fn decompile_verified_source(elf: &Elf64File, bytes: &[u8]) -> Result<VerifiedSource> {
     if !matches!(arch_of(elf), Arch::Opaque) {
-        let v = decompile_verified(elf, bytes)?;
+        let checked = verified_lifted(
+            elf,
+            bytes,
+            |ast| crate::ast::emit(&ast),
+            |text| text.as_str().into(),
+        )?;
         return Ok(VerifiedSource {
-            text: crate::ast::emit(&v.ast),
-            raw_functions: v.raw_functions,
-            opaque: v.opaque,
+            text: checked.out,
+            raw_functions: checked.raw_functions,
+            opaque: checked.opaque,
         });
     }
     let text = crate::ast::emit(&decompile(elf)?);
@@ -1390,6 +1394,23 @@ pub fn decompile_verified(elf: &Elf64File, bytes: &[u8]) -> Result<Verified> {
             opaque: Some(reason),
         });
     }
+    let checked = verified_lifted(elf, bytes, |ast| ast, |ast| crate::ast::emit(ast).into())?;
+    Ok(Verified {
+        ast: checked.out,
+        raw_functions: checked.raw_functions,
+        opaque: checked.opaque,
+    })
+}
+
+/// [`decompile_verified`] of lifted code, the decompilation kept as
+/// `out` makes it from the AST and checked as `text` prints it: the
+/// result, the functions kept as bytes and, if all code is, why.
+fn verified_lifted<T>(
+    elf: &Elf64File,
+    bytes: &[u8],
+    out: impl Fn(UdFile) -> T,
+    text: impl Fn(&T) -> std::borrow::Cow<'_, str>,
+) -> Result<Checked<T>> {
     // Functions are found, and differences placed, in an object's
     // laid-out view, where `decompile_with` puts them.
     let object = relocatable::laid_out(elf);
@@ -1397,8 +1418,8 @@ pub fn decompile_verified(elf: &Elf64File, bytes: &[u8]) -> Result<Verified> {
     let map = discover_functions(view)?;
     let mut options = Options::default();
     let reason = loop {
-        let ast = decompile_with(elf, &options)?;
-        let culprits = match rebuild(view, &map, &ast) {
+        let made = out(decompile_with(elf, &options)?);
+        let culprits = match rebuild_text(view, &map, &text(&made)) {
             Rebuilt::Bytes(rebuilt) if rebuilt == bytes => {
                 let mut raw_functions: Vec<(u64, String)> = options
                     .raw_functions
@@ -1406,8 +1427,8 @@ pub fn decompile_verified(elf: &Elf64File, bytes: &[u8]) -> Result<Verified> {
                     .map(|&a| (a, map.get(a).map(|f| f.name.clone()).unwrap_or_default()))
                     .collect();
                 raw_functions.sort_unstable();
-                return Ok(Verified {
-                    ast,
+                return Ok(Checked {
+                    out: made,
                     raw_functions,
                     opaque: None,
                 });
@@ -1432,11 +1453,18 @@ pub fn decompile_verified(elf: &Elf64File, bytes: &[u8]) -> Result<Verified> {
             ..Options::default()
         },
     )?;
-    Ok(Verified {
-        ast,
+    Ok(Checked {
+        out: out(ast),
         raw_functions: Vec::new(),
         opaque: Some(reason),
     })
+}
+
+/// What [`verified_lifted`] made, as [`Verified`] has it.
+struct Checked<T> {
+    out: T,
+    raw_functions: Vec<(u64, String)>,
+    opaque: Option<String>,
 }
 
 /// The result of compiling a decompilation back.
@@ -1498,10 +1526,12 @@ fn rebuild_text(elf: &Elf64File, map: &FunctionMap, text: &str) -> Rebuilt {
 
 /// Functions of `parsed` that don't lower to their bytes in `elf`.
 fn mismatched_functions(elf: &Elf64File, map: &FunctionMap, parsed: &UdFile) -> HashSet<u64> {
-    let mut out = HashSet::new();
     let Ok(arch) = crate::translate::compile::resolve_arch_codec(&parsed.module) else {
-        return out;
+        return HashSet::new();
     };
+    // Each function with where it starts and the bytes it must lower
+    // to (`None` past the section's end); they are lowered after.
+    let mut checks: Vec<(&crate::ast::FnDecl, u64, Option<&[u8]>)> = Vec::new();
     // Same-named sections (`.group` in objects) pair up in order.
     let mut seen: HashMap<&str, usize> = HashMap::new();
     for item in &parsed.items {
@@ -1540,22 +1570,36 @@ fn mismatched_functions(elf: &Elf64File, map: &FunctionMap, parsed: &UdFile) -> 
                         cursor = None;
                         continue;
                     };
-                    let lowered = crate::translate::compile::lower_function_bytes_at(
-                        f,
-                        Some(start),
-                        arch.as_ref(),
-                    );
-                    if lowered.ok().as_deref() != original(start, func.size) {
-                        out.insert(start);
-                    }
+                    checks.push((f, start, original(start, func.size)));
                     cursor = Some(start + func.size);
                 }
                 _ => cursor = None,
             }
         }
     }
-    out
+    let differs = |&(f, start, original): &(&crate::ast::FnDecl, u64, Option<&[u8]>)| {
+        crate::translate::compile::lower_function_bytes_at(f, Some(start), arch.as_ref())
+            .ok()
+            .as_deref()
+            != original
+    };
+    // Many functions are lowered side by side.
+    let differ = if checks.len() >= PARALLEL_FUNCTIONS {
+        crate::common::par_map(&checks, differs)
+    } else {
+        checks.iter().map(differs).collect()
+    };
+    checks
+        .iter()
+        .zip(differ)
+        .filter(|(_, differs)| *differs)
+        .map(|((_, start, _), _)| *start)
+        .collect()
 }
+
+/// A file with at least this many functions has them lowered on several
+/// threads when it is checked.
+const PARALLEL_FUNCTIONS: usize = 256;
 
 const SHT_NOBITS: u32 = 8;
 
@@ -1703,7 +1747,7 @@ fn decode_notes(data: &[u8]) -> Option<Vec<crate::ast::NoteEntry>> {
 /// Build the items inside one `@section` block: any functions whose
 /// address range falls inside the section, plus `@raw` blocks for
 /// every byte not covered by a function.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn build_section_items(
     elf: &Elf64File,
     sh: &Shdr64,
@@ -1714,7 +1758,7 @@ fn build_section_items(
     call_site_names: &HashMap<u64, String>,
     arch: Arch,
     raw_functions: &HashSet<u64>,
-    lookup: &dyn DataLookup,
+    lookup: &(dyn DataLookup + Sync),
 ) -> Result<Vec<Item>> {
     // Structured-form sections short-circuit before the
     // function-coverage walk: ELF string tables and note sections
@@ -1778,10 +1822,36 @@ fn build_section_items(
     };
     funcs.sort_by_key(|f| f.addr.0);
 
+    // Each function is built on its own: those of a large code section
+    // side by side.
+    let build = |f: &&crate::analysis::Function| -> Option<Result<crate::ast::FnDecl>> {
+        // Opaque arches have no functions (see `decompile`).
+        if matches!(arch, Arch::Opaque) || raw_functions.contains(&f.addr.0) {
+            return None;
+        }
+        let lo = (f.addr.0 - section_start) as usize;
+        let slice = &data[lo..lo + f.size as usize];
+        Some(decode_function(
+            elf,
+            f,
+            slice,
+            arch,
+            debug_by_addr,
+            name_at,
+            call_site_names,
+            lookup,
+        ))
+    };
+    let mut built: Vec<Option<Result<crate::ast::FnDecl>>> = if data.len() >= PARALLEL_SECTION {
+        crate::common::par_map(&funcs, build)
+    } else {
+        funcs.iter().map(build).collect()
+    };
+
     let mut out = Vec::new();
     let mut cursor = section_start;
 
-    for f in &funcs {
+    for (f, built) in funcs.iter().zip(built.iter_mut()) {
         // Gap before this function — usually padding bytes, but
         // for stripped BPF binaries (Solana programs without a
         // `.symtab`) the gap is the whole program. Lift it as
@@ -1814,17 +1884,7 @@ fn build_section_items(
                 addr: f.addr.0,
                 bytes: slice.to_vec(),
             });
-        } else {
-            let built = decode_function(
-                elf,
-                f,
-                slice,
-                arch,
-                debug_by_addr,
-                name_at,
-                call_site_names,
-                lookup,
-            );
+        } else if let Some(built) = built.take() {
             out.extend(function_or_bytes(f, slice, built));
         }
         cursor = f.addr.0.saturating_add(f.size);
@@ -1847,6 +1907,10 @@ fn build_section_items(
 
     Ok(out)
 }
+
+/// A code section at least this large has its functions built on several
+/// threads.
+const PARALLEL_SECTION: usize = 1 << 20;
 
 /// The item for a decoded function, or for its bytes, with a note on
 /// why, when it couldn't be decoded.
@@ -1880,7 +1944,7 @@ fn decode_function(
     debug_by_addr: &HashMap<u64, DebugFunction>,
     name_at: &HashMap<u64, String>,
     call_site_names: &HashMap<u64, String>,
-    lookup: &dyn DataLookup,
+    lookup: &(dyn DataLookup + Sync),
 ) -> Result<crate::ast::FnDecl> {
     match arch {
         Arch::Opaque => Err(Error::UnsupportedMachine(elf.ehdr.e_machine)),
