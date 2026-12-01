@@ -317,3 +317,21 @@ fn foreign_stream_is_kept_and_shown() {
     assert!(text.contains("dict_size: 0x10000"), "{text}");
     assert!(text.contains("data: [0x70, 0x69, 0x6e"), "{text}");
 }
+
+/// A TE image (here cut from a PE) is decompiled as the PE it converts
+/// to; the TE header is derived from the compiled PE.
+#[test]
+fn te_images_decompile_as_pe() {
+    use univdreams::format::te;
+    let te_image = te::from_pe(&fixture("loops-mingw15-O0-i386.exe")).unwrap();
+    assert_eq!(&te_image[..2], b"VZ");
+    let files = [file(1, 0x06, 0, &secs(&[sec(section::TE, &te_image)]))];
+    let fv = volume(&files, 0x10000);
+    let text = round_trip(&fv, "uefi_fv");
+    assert!(text.contains("adapter: \"te\""), "{text}");
+    assert!(text.contains("format: \"pe\""), "{text}");
+    // A TE section that isn't a TE image stays bytes.
+    let files = [file(1, 0x06, 0, &sec(section::TE, &[0x56; 100]))];
+    let text = round_trip(&volume(&files, 0x1000), "uefi_fv");
+    assert!(!text.contains("adapter:"), "{text}");
+}

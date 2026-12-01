@@ -59,6 +59,7 @@ pub mod raw;
 pub mod solana;
 pub mod srec;
 pub mod tar;
+pub mod te;
 pub mod text_records;
 pub mod tiano;
 pub mod titxt;

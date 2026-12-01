@@ -343,9 +343,26 @@ fn section_entry(tree: &mut Tree, e: &mut Vec<Field>, s: &u::Section, total: &[u
             tree.data(e, "data", path, body, Leaf::Raw);
             return;
         }
+        // A TE image as the PE it was cut from.
+        section::TE => {
+            if let Some(pe) = te_as_pe(body) {
+                e.push(field("adapter", Value::String("te".into())));
+                tree.data(e, "data", path, &pe, Leaf::Embedded);
+                return;
+            }
+        }
         _ => {}
     }
     tree.data(e, "data", path, body, Leaf::Embedded);
+}
+
+/// The PE a TE image converts to, when it converts back exactly and
+/// parses.
+fn te_as_pe(body: &[u8]) -> Option<Vec<u8>> {
+    use crate::format::te;
+    let pe = te::to_pe(body)?;
+    (te::from_pe(&pe).as_deref() == Some(body) && crate::format::pe::PeFile::parse(&pe).is_ok())
+        .then_some(pe)
 }
 
 /// The props fields an LZMA codec writes.

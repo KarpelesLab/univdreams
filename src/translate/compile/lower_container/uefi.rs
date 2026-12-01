@@ -318,6 +318,12 @@ fn section(s: &Fields, mem: &Memory) -> Result<Vec<u8>> {
         let mut v = guid(s, "subtype")?.to_vec();
         v.extend(data(s, mem, "data")?);
         v
+    } else if s.get("adapter").is_some() {
+        match s.str("adapter")? {
+            "te" => crate::format::te::from_pe(&data(s, mem, "data")?)
+                .ok_or_else(|| s.error("`data` isn't a PE a TE header can describe"))?,
+            other => return Err(s.error(format!("unknown adapter {other:?}"))),
+        }
     } else {
         data(s, mem, "data")?
     };
