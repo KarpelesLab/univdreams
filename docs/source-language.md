@@ -122,7 +122,7 @@ files: [{
 }, …]
 ```
 
-Sizes, header and file checksums, a volume's header length and checksum and a CRC-32 section's CRC are derived; a value that differs from the derived one is written. Gaps between files, padding between sections and free space are the erase byte or zeros unless written. A compressed section (`codec: "tiano"`, `"efi"`, `"lzma"`, `"lzma_f86"`) shows its decompressed sections, and its stream is re-made by the EDK2 compressor that reproduces it; when none does, the stream is kept as `stream` (bytes, or a part) and used while it still decodes to the sections, the sections shown alongside.
+Sizes, header and file checksums, a volume's header length and checksum and a CRC-32 section's CRC are derived; a value that differs from the derived one is written. Gaps between files, padding between sections and free space are the erase byte or zeros unless written. A compressed section (`codec: "tiano"`, `"efi"`, `"lzma"`, `"lzma_f86"`; `"lzma_sdk4"`, `"lzma_f86_sdk4"` for AMI Aptio IV's LZMA SDK 4.43 streams, which carry an end marker after a known size) shows its decompressed sections, and its stream is re-made by the compressor that reproduces it; when none does, the stream is kept as `stream` (bytes, or a part) and used while it still decodes to the sections, the sections shown alongside.
 
 ## Sections
 

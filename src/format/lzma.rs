@@ -31,6 +31,8 @@
     clippy::needless_range_loop
 )]
 
+pub mod sdk4;
+
 /// LZMA properties as the 5-byte header gives them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Props {
@@ -480,6 +482,13 @@ impl LzmaDec {
 /// malformed or truncated, or the output would exceed 1 GiB.
 #[must_use]
 pub fn decode_alone(data: &[u8]) -> Option<(Props, Vec<u8>, usize)> {
+    decode_alone_marked(data).map(|(p, out, n, _)| (p, out, n))
+}
+
+/// [`decode_alone`], also saying whether the stream ends in an end
+/// marker (always so for an unknown size).
+#[must_use]
+pub fn decode_alone_marked(data: &[u8]) -> Option<(Props, Vec<u8>, usize, bool)> {
     let header = data.get(..13)?;
     let d = header[0];
     if d >= 9 * 5 * 5 {
@@ -516,15 +525,20 @@ pub fn decode_alone(data: &[u8]) -> Option<(Props, Vec<u8>, usize)> {
         known.unwrap_or(MAX_OUTPUT),
         usize::MAX,
     )?;
-    if eos {
+    let marked = if eos {
         // A marker before the declared size.
         if known.is_some() {
             return None;
         }
-    } else if !dec.end_marker_follows(&mut rc, out.len()) && known.is_none() {
-        return None;
-    }
-    Some((props, out, 13 + rc.pos()))
+        true
+    } else {
+        let m = dec.end_marker_follows(&mut rc, out.len());
+        if !m && known.is_none() {
+            return None;
+        }
+        m
+    };
+    Some((props, out, 13 + rc.pos(), marked))
 }
 
 // ---------------------------------------------------------------------
@@ -2183,14 +2197,14 @@ pub(crate) fn x86_convert_at(data: &mut [u8], start: u32, encoding: bool) {
 mod tests {
     use super::*;
 
-    fn lines() -> Vec<u8> {
+    pub(super) fn lines() -> Vec<u8> {
         (0..40u32)
             .flat_map(|i| format!("line {i}: the quick brown fox {}\n", i * i % 97).into_bytes())
             .collect()
     }
 
     /// Low-entropy text with copies of itself, as a dictionary test.
-    fn lcg(n: usize) -> Vec<u8> {
+    pub(super) fn lcg(n: usize) -> Vec<u8> {
         let mut x = 1u32;
         let mut out = Vec::new();
         while out.len() < n {
@@ -2208,7 +2222,7 @@ mod tests {
         out
     }
 
-    fn fnv(b: &[u8]) -> u64 {
+    pub(super) fn fnv(b: &[u8]) -> u64 {
         b.iter().fold(0xcbf2_9ce4_8422_2325, |h, &c| {
             (h ^ u64::from(c)).wrapping_mul(0x100_0000_01b3)
         })

@@ -747,6 +747,11 @@ pub enum Codec {
     Efi,
     Lzma(crate::format::lzma::Props),
     LzmaF86(crate::format::lzma::Props),
+    /// LZMA by SDK 4.43's encoder, an end marker after the known size
+    /// (AMI Aptio IV).
+    LzmaSdk4(crate::format::lzma::Props),
+    /// [`Codec::LzmaSdk4`] over x86-filtered data.
+    LzmaF86Sdk4(crate::format::lzma::Props),
 }
 
 impl Codec {
@@ -758,6 +763,8 @@ impl Codec {
             Self::Efi => "efi",
             Self::Lzma(_) => "lzma",
             Self::LzmaF86(_) => "lzma_f86",
+            Self::LzmaSdk4(_) => "lzma_sdk4",
+            Self::LzmaF86Sdk4(_) => "lzma_f86_sdk4",
         }
     }
 
@@ -768,12 +775,12 @@ impl Codec {
         match self {
             Self::Tiano => tiano::decompress(stream, tiano::Version::Tiano),
             Self::Efi => tiano::decompress(stream, tiano::Version::Efi),
-            Self::Lzma(_) | Self::LzmaF86(_) => {
+            Self::Lzma(_) | Self::LzmaF86(_) | Self::LzmaSdk4(_) | Self::LzmaF86Sdk4(_) => {
                 let (_, mut out, used) = lzma::decode_alone(stream)?;
                 if used != stream.len() {
                     return None;
                 }
-                if matches!(self, Self::LzmaF86(_)) {
+                if matches!(self, Self::LzmaF86(_) | Self::LzmaF86Sdk4(_)) {
                     lzma::x86_convert(&mut out, false);
                 }
                 Some(out)
@@ -821,6 +828,15 @@ impl Codec {
                 let mut d = data.to_vec();
                 lzma::x86_convert(&mut d, true);
                 lzma::encode_alone(&d, &p)
+            }
+            // Past what the port models, an edited payload still
+            // needs a stream: 16.04's decodes the same.
+            Self::LzmaSdk4(p) => lzma::sdk4::encode_alone(data, &p, true)
+                .unwrap_or_else(|| lzma::encode_alone(data, &p)),
+            Self::LzmaF86Sdk4(p) => {
+                let mut d = data.to_vec();
+                lzma::x86_convert(&mut d, true);
+                lzma::sdk4::encode_alone(&d, &p, true).unwrap_or_else(|| lzma::encode_alone(&d, &p))
             }
         }
     }

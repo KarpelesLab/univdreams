@@ -268,6 +268,38 @@ fn compressed_sections_are_remade() {
     assert!(again.contains("0x43, 0x4f, 0x4d, 0x50"), "{again}");
 }
 
+/// AMI Aptio IV's LZMA: SDK 4.43's encoder, the real size in the header
+/// and an end marker, in a type-2 compression section. Re-made, and an
+/// edited payload is compressed the same way.
+#[test]
+fn aptio4_lzma_sections_are_remade() {
+    use univdreams::format::lzma;
+    let inner = compressible();
+    let props = lzma::Props {
+        dict_size: 1 << 23,
+        ..lzma::Props::default()
+    };
+    let stream = lzma::sdk4::encode_alone(&inner, &props, true).unwrap();
+    assert_ne!(stream, lzma::encode_alone(&inner, &props));
+    let mut body = u32::try_from(inner.len()).unwrap().to_le_bytes().to_vec();
+    body.push(2);
+    body.extend_from_slice(&stream);
+    let fv = volume(
+        &[file(1, 0x02, 0, &sec(section::COMPRESSION, &body))],
+        0x2000,
+    );
+    let text = round_trip(&fv, "uefi_fv");
+    assert!(text.contains("codec: \"lzma_sdk4\""), "{text}");
+    assert!(!text.contains("stream:"), "{text}");
+    let edited = text.replace("0x63, 0x6f, 0x6d, 0x70", "0x43, 0x4f, 0x4d, 0x50");
+    assert_ne!(edited, text);
+    let out = lower_any(&parse(&edited).unwrap()).unwrap();
+    let again = univdreams::ast::emit(&decompile_container(&out, None).unwrap());
+    assert!(again.contains("codec: \"lzma_sdk4\""), "{again}");
+    assert!(again.contains("0x43, 0x4f, 0x4d, 0x50"), "{again}");
+    assert!(!again.contains("stream:"), "{again}");
+}
+
 /// A stream no known compressor re-makes (here liblzma's, with an end
 /// marker) is kept as it is, its decoded sections shown alongside.
 #[test]
