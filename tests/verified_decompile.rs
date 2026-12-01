@@ -86,7 +86,10 @@ fn object_with_a_section_per_function() {
         assert!(v.raw_functions.is_empty(), "{name}: {:?}", v.raw_functions);
         let text = univdreams::ast::emit(&v.ast);
         for f in ["twice", "add", "greet", "fail", "last"] {
-            assert!(text.contains(&format!("fn {f}(")), "{name}: no `{f}`\n{text}");
+            assert!(
+                text.contains(&format!("fn {f}(")),
+                "{name}: no `{f}`\n{text}"
+            );
         }
         // Calls are named by their relocation, not by the placeholder
         // displacement: `abort`'s placeholder points at `last`.
