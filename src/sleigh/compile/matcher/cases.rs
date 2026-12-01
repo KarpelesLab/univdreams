@@ -180,6 +180,11 @@ impl BitMatcher {
             ));
         }
 
+        // univdreams: a complex constraint before this one marked its
+        // bits "restricted, value unknown" (bit 1, mask 0); under the new
+        // mask they now hold the value. Kept, they made AArch64's `lsl`
+        // (`ImmR=ImmS+1 & ... & b_21=0`) require b_21 to be 1.
+        self.bits.value &= !new_mask.value;
         self.bits = self.bits.or(&bits);
         self.mask = self.mask.or(&new_mask);
 
@@ -392,4 +397,26 @@ fn bit_vec() {
     let b = BitVec::from([true, true, true]);
     assert_eq!(a.and(&b), BitVec::from([true, true, true, false]));
     assert_eq!(a.or(&b), BitVec::from([true, true, true, true]));
+}
+
+/// univdreams: a field constraint after a complex one on overlapping
+/// bits (AArch64's `ImmR=ImmS+1 & b_21=0`) takes the value it says.
+#[test]
+fn constant_after_complex_constraint() {
+    let token = crate::sleigh::runtime::Token::new(4, false);
+    let field = |offset, num_bits| crate::sleigh::runtime::Field {
+        offset,
+        num_bits,
+        signed: false,
+        hex: true,
+        attached: None,
+    };
+    let mut m = BitMatcher::default();
+    m.add_constraint(token, field(16, 6), None, false).unwrap();
+    m.add_constraint(token, field(21, 1), Some(0), false)
+        .unwrap();
+    let p = m.pattern();
+    // Bits 16-20 stay "restricted, value unknown"; bit 21 must be 0.
+    assert_eq!((p.bits, p.mask), (0x1f << 16, 1 << 21));
+    assert!(p.matches(0x531a_6408_u32));
 }
