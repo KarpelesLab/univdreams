@@ -19,6 +19,8 @@
 //!   S-records), [`titxt`] (TI-TXT), [`gzip`] (gzip members and
 //!   inflate; [`deflate`] reproduces zlib's and GNU gzip's streams), [`dtb`] (flattened device trees), [`uimage`] (U-Boot
 //!   legacy images), [`mbn`] (Qualcomm MBN).
+//! * [`tiano`] — EFI 1.1 and Tiano compression (UEFI compression
+//!   sections), matching EDK2's compressors byte for byte.
 //!
 //! These were four separate crates (`ud-format-elf`,
 //! `-pe`, `-macho`, `-raw`); they were merged because they
@@ -40,6 +42,7 @@ pub mod raw;
 pub mod solana;
 pub mod srec;
 pub mod text_records;
+pub mod tiano;
 pub mod titxt;
 pub mod uimage;
 pub mod wasm;
