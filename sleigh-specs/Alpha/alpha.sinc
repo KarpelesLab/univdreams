@@ -1,0 +1,987 @@
+# sleigh specification file for DEC Alpha
+#
+# Copyright (c) 2024 by Klaus Kämpf <kkaempf@gmail.com>
+#
+# Licensed under the Apache 2.0 license
+#
+# Modified for univdreams: changes are marked `univdreams:`.
+#
+
+
+#--------------------------------------------------------------------------
+# Spaces
+
+define endian=little;
+# univdreams: instructions are 4-byte aligned (was 1)
+define alignment=4;
+define space ram      type=ram_space      size=8  wordsize=1 default;
+define space register type=register_space size=8;
+
+#--------------------------------------------------------------------------
+# Registers
+@if defined(VMS)
+# integer registers - OpenVMS
+define register offset=0x00 size=8 [ R0  R1  R2  R3  R4  R5  R6  R7  R8  R9  R10 R11 R12 R13 R14 R15
+                                     R16 R17 R18 R19 R20 R21 R22 R23 R24 AI  RA  PV  R28 FP  SP  RZ ];
+# floating point registers
+define register offset=0x100 size=8 [ F0  F1  F2  F3  F4  F5  F6  F7  F8  F9  F10 F11 F12 F13 F14 F15
+                                      F16 F17 F18 F19 F20 F21 F22 F23 F24 F25 F26 F27 F28 F29 F30 FZ ];
+@endif
+
+@if defined(UNIX)
+# integer registers - Digital UNIX
+# names according to Alpha Architecture Reference, II-B
+define register offset=0x00 size=8 [ v0  t0  t1  t2  t3  t4  t5  t6  t7  s0  s1  s2  s3  s4  s5  FP
+                                     a0  a1  a2  a3  a4  a5  t8  t9  t10 t11 ra  pv  at  GP  SP  zero ];
+# floating point registers
+define register offset=0x100 size=8 [ f0  f1  f2  f3  f4  f5  f6  f7  f8  f9  f10 f11 f12 f13 f14 f15
+                                      f16 f17 f18 f19 f20 f21 f22 f23 f24 f25 f26 f27 f28 f29 f30 fzero ];
+@endif
+
+@if defined(NT)
+# integer registers - Windows NT
+# names according to Alpha Architecture Reference, Appendix F, Table F-1
+define register offset=0x00 size=8 [ v0  t0  t1  t2  t3  t4  t5  t6  t7  s0  s1  s2  s3  s4  s5  fp
+                                     a0  a1  a2  a3  a4  a5  t8  t9  t10 t11 ra  t12 at  gp  sp  zero ];
+# floating point registers
+define register offset=0x100 size=8 [ f0  f1  f2  f3  f4  f5  f6  f7  f8  f9  f10 f11 f12 f13 f14 f15
+                                      f16 f17 f18 f19 f20 f21 f22 f23 f24 f25 f26 f27 f28 f29 f30 fzero ];
+@endif
+
+# program counter
+define register offset=0x200 size=8 [ PC ];
+
+# variables
+define register offset=0x208 size=8 [ loc ];
+
+@if defined(21064)
+# 21064 Ibox registers
+define register offset=0x300 size=8 [ TB_TAG ITB_PTE ICCSR   ITB_PTE_TEMP EXC_ADDR SL_RCV ITBZAP  ITBASM
+                                      ITBIS  PS      EXC_SUM PAL_BASE     HIRR     SIRR   ASTRR   Ibox15
+				      HIER   SIER    ASTER   SL_CLR       Ibox20   Ibox21 SL_XMIT Ibox23
+				      Ibox24 Ibox25  Ibox26  Ibox27       Ibox28   Ibox29 Ibox30  Ibox31 ];
+# 21064 Abox registers
+define register offset=0x400 size=8 [ TB_CTL Abox1    WDTB_PTE DTB_PTE_TEMP  MM_CSR  VA        DTBZAP   DTBASM
+                                      DTBIS  BIU_ADDR BIU_STAT Abox11
+@if defined(21064A)
+				                                             C_STAT
+@else
+                                                                             DC_STAT
+@endif
+                                                                                    FILL_ADDR ABOX_CTL ALT_MODE
+                                      CC     CC_CTL   BIU_CTL  FILL_SYNDROME BC_TAG FLUSH_IC  Abox22   FLUSH_IC_ASM
+				      Abox24 Abox25   Abox26   Abox27        Abox28 Abox29    Abox30   Abox31 ];
+
+# simulate HW_LD and HW_ST flags as registers
+#	phys   = (15, 15) # hw_ld physical
+#	alt    = (14, 14) # hw_ld alt mode
+#	rwc    = (13, 13) # hw_ld read-with-write check
+#       quad   = (12, 12) # hw_ld quadword
+#                                     0      1    2     3    4     5     6     7
+define register offset=0x500 size=1 [ _      l    v    lv    q    lq    vq    lvq
+                                      w     wl   wv   wlv   wq   wlq   wvq   wlvq
+				      a     al   av   alv   aq   alq   avq   alvq
+				      aw   awl  awv  awlv  awq  awlq  awvq  awlvq
+                                      p     pl   vp   plv   pq   plq   vpq   plvq
+                                      pw   pwl  pwv  pwlv  pwq  pwlq  pwvq  pwlvq
+				      pa   pal  pav  palv  paq  palq  pavq  palvq
+				      paw pawl pawv pawlv pawq pawlq pawvq pawlvq ];
+
+
+
+@endif
+
+# Paltemp registers
+define register offset=0x600 size=8 [ PalTemp0  PalTemp1  PalTemp2  PalTemp3  PalTemp4  PalTemp5  PalTemp6  PalTemp7
+                                      PalTemp8  PalTemp9  PalTemp10 PalTemp11 PalTemp12 PalTemp13 PalTemp14 PalTemp15
+				      PalTemp16 PalTemp17 PalTemp18 PalTemp19 PalTemp20 PalTemp21 PalTemp22 PalTemp23
+				      PalTemp24 PalTemp25 PalTemp26 PalTemp27 PalTemp28 PalTemp29 PalTemp30 PalTemp31 ];
+
+@if defined(21164)
+# internal processor registers (IPRs)
+define register offset=0x300 size=8 [ ISR  ITB_TAG      ITB_PTE        ITB_ASN  ITB_PTE_TEMP ITB_IA    ITB_IAP  ITB_IS
+                                      SIRR ASTRR        ASTER          EXC_ADDR EXC_SUM      EXC_MASK  PAL_BASE ICM
+                                      IPLR INTID        IFAULT_VA_FORM IVPTBR   IPR_114      HWINT_CLR SL_XMIT  SL_RCV
+				      ICSR IC_FLUSH_CTL ICPERR_STAT    IPR_11B  PMCTR ];
+
+define register offset=0x500 size=8 [ DTB_ASNW200E0 DTB_CM  DTB_TAG      DTB_PTE     DTB_PTE_TEMP MM_STAT          VA      VA_FORM
+                                      MVPTBR        DTB_IAP DTB_IA       DTB_IS      ALT_MODE     CC               CC_CTL  MCSR
+				      DC_FLUSH      IPR_211 DC_PERR_STAT DC_TEST_CTL DC_TEST_TAG  DC_TEST_TAG_TEMP DC_MODE MAF_MODE ];
+
+# simulate HW_LD and HW_ST flags as registers
+#	phys   = (15, 15) # hw_ld physical
+#	alt    = (14, 14) # hw_ld alt mode
+#	wrtck  = (13, 13) # hw_ld write check
+#       quad   = (12, 12) # hw_ld quadword
+#	vpte   = (11, 11) # hw_ld virtual pte fetch
+#	lock   = (10, 10) # hw_ld load lock
+#                                     0      1    2     3    4     5     6     7
+define register offset=0x500 size=1 [ _      l    v    lv    q    lq    vq    lvq
+                                      w     wl   wv   wlv   wq   wlq   wvq   wlvq
+				      a     al   av   alv   aq   alq   avq   alvq
+				      aw   awl  awv  awlv  awq  awlq  awvq  awlvq
+                                      p     pl   vp   plv   pq   plq   vpq   plvq
+                                      pw   pwl  pwv  pwlv  pwq  pwlq  pwvq  pwlvq
+				      pa   pal  pav  palv  paq  palq  pavq  palvq
+				      paw pawl pawv pawlv pawq pawlq pawvq pawlvq ];
+
+
+
+#	phys   = (15, 15) # hw_st physical
+#	alt    = (14, 14) # hw_st alt mode
+#	mbz    = (13, 13) # hw_st must be zero
+#       quad   = (12, 12) # hw_st quadword
+#	mbz    = (11, 11) # hw_st must be zero
+#	cond   = (10, 10) # hw_st conditional
+@endif # 21164
+
+#--------------------------------------------------------------------------
+# Macros
+
+macro Bexpr(reg,expr,target) {
+  local tmp:1 = expr;
+  if (!(tmp)) goto <cont>;
+  reg = inst_next;
+  goto [target];
+<cont>
+}
+
+#--------------------------------------------------------------------------
+# Tokens
+
+# Instruction format
+define token inst (32)
+        opcode = (26, 31)
+        bcode  = (30, 31) # branch code
+        is_i   = (29, 29) # int flag for branch
+        ccode  = (26, 28) # condition code
+        pcode  = ( 0, 25) dec # Palcode
+        rega   = (21, 25) # Register a
+        fa     = (21, 25) # Floating-Point Register a
+        fb     = (16, 20) # Floating-Point Register b
+        fc     = ( 0,  4) # Floating-Point Register c
+        bdisp  = ( 0, 20) signed # branch displacement
+        regb   = (16, 20) # Register b
+        mfunc  = ( 0, 15) # memory format with function code
+        mdisp  = ( 0, 15) signed dec # memory displacement
+@if defined(21164)
+	ipr    = ( 0, 15) # 21164 16-bit internal processor register index (PAL 19/1D)
+@else
+	ipr    = ( 8, 15) # 21264+ 8-bit internal processor register index (PAL 19/1D)
+@endif
+        jop    = (14, 15) # jump opcode
+        jdisp  = ( 0, 13) signed # jump displacement
+        sbz    = (13, 15) # should be zero
+        ldst   = (10, 15) # PAL load/store flags
+        lit    = (13, 20) dec # literal (8-bit, zero-extended)
+        is_lit = (12, 12) # bit 12: 0->SBZ, 1->LIT
+	bit15  = (15, 15) # for HW_REI
+	phy    = (15, 15) # HW physical(1)/virtual(0) access
+	bit14  = (14, 14) # for HW_REI
+	alt    = (14, 14) # HW ALT_MODE ?
+	rwc    = (13, 13) # HW read-with-write check
+	qw     = (12, 12) # HW quad word ?
+@if defined(21064)
+	hwdisp = ( 0, 11) signed # displacement of 21064 HW_LD/HW_ST
+@elif defined(21164)
+	hwdisp = ( 0,  9) signed # signed displacement of 21164 HW_LD/HW_ST
+@else
+	hwdisp = ( 0, 11) signed # signed displacement of 21264+ HW_LD/HW_ST
+@endif
+        ofunc  = ( 5, 11) # operate function
+        fpfunc = ( 5, 15) # floating-point 11-bit function code
+        fp_lo  = ( 5, 10) # FP function code <5:0>  (operation + precision)
+        fp_hi  = (11, 15) # FP function code <10:6> (round/trap qualifier)
+	paltmp = ( 7,  7) # 21064 PAL 19/1D ref to PALtemp
+	abx    = ( 6,  6) # 21064 PAL 19/1D ref to Abox
+	ibx    = ( 5,  5) # 21064 PAL 19/1D ref to Ibox
+        regc   = ( 0,  4) # Register c
+	ibox   = ( 0,  4) # 21064 PAL 19/1D Ibox register
+	abox   = ( 0,  4) # 21064 PAL 19/1D Abox register
+	tmpidx = ( 0,  4) dec # 21064 PAL 19/1D PALtemp register
+;
+
+#--------------------------------------------------------------------------
+# Variables
+
+@if defined(VMS)
+attach variables [ rega regb regc ] [ R0  R1  R2  R3  R4  R5  R6  R7  R8  R9  R10 R11 R12 R13 R14 R15
+                                      R16 R17 R18 R19 R20 R21 R22 R23 R24 AI  RA  PV  R28 FP  SP  RZ ];
+attach variables [ fa fb fc ]   [ F0  F1  F2  F3  F4  F5  F6  F7  F8  F9  F10 F11 F12 F13 F14 F15
+                            F16 F17 F18 F19 F20 F21 F22 F23 F24 F25 F26 F27 F28 F29 F30 FZ ];
+@endif
+
+@if defined(UNIX)
+attach variables [ rega regb regc ] [ v0  t0  t1  t2  t3  t4  t5  t6  t7  s0  s1  s2  s3  s4  s5  FP
+                                      a0  a1  a2  a3  a4  a5  t8  t9  t10 t11 ra  pv  at  GP  SP  zero ];
+attach variables [ fa fb fc ]   [ f0  f1  f2  f3  f4  f5  f6  f7  f8  f9  f10 f11 f12 f13 f14 f15
+                            f16 f17 f18 f19 f20 f21 f22 f23 f24 f25 f26 f27 f28 f29 f30 fzero ];
+@endif
+
+@if defined(NT)
+# integer registers - Windows NT
+# names according to Alpha Architecture Reference, Appendix F, Table F-1
+attach variables [ rega regb regc ] [ v0  t0  t1  t2  t3  t4  t5  t6  t7  s0  s1  s2  s3  s4  s5  fp
+                                      a0  a1  a2  a3  a4  a5  t8  t9  t10 t11 ra  t12 at  gp  sp  zero ];
+attach variables [ fa fb fc ]   [ f0  f1  f2  f3  f4  f5  f6  f7  f8  f9  f10 f11 f12 f13 f14 f15
+                            f16 f17 f18 f19 f20 f21 f22 f23 f24 f25 f26 f27 f28 f29 f30 fzero ];
+@endif
+
+# Paltemp registers
+attach variables [ tmpidx ] [ PalTemp0  PalTemp1  PalTemp2  PalTemp3  PalTemp4  PalTemp5  PalTemp6  PalTemp7
+                              PalTemp8  PalTemp9  PalTemp10 PalTemp11 PalTemp12 PalTemp13 PalTemp14 PalTemp15
+                              PalTemp16 PalTemp17 PalTemp18 PalTemp19 PalTemp20 PalTemp21 PalTemp22 PalTemp23
+                              PalTemp24 PalTemp25 PalTemp26 PalTemp27 PalTemp28 PalTemp29 PalTemp30 PalTemp31 ];
+
+@if defined(21064)
+# 21064 Ibox registers
+attach variables [ ibox ] [ TB_TAG ITB_PTE ICCSR   ITB_PTE_TEMP EXC_ADDR SL_RCV ITBZAP  ITBASM
+                            ITBIS  PS      EXC_SUM PAL_BASE     HIRR     SIRR   ASTRR   Ibox15
+			    HIER   SIER    ASTER   SL_CLR       Ibox20   Ibox21 SL_XMIT Ibox23
+			    Ibox24 Ibox25  Ibox26  Ibox27       Ibox28   Ibox29 Ibox30  Ibox31 ];
+# 21064 Abox registers
+attach variables [ abox ] [ TB_CTL Abox1    WDTB_PTE DTB_PTE_TEMP  MM_CSR  VA        DTBZAP   DTBASM
+                            DTBIS  BIU_ADDR BIU_STAT Abox11
+@if defined(21064A)
+			                                           C_STAT
+@else
+                                                                   DC_STAT
+@endif
+                                                                           FILL_ADDR ABOX_CTL ALT_MODE
+                            CC     CC_CTL   BIU_CTL  FILL_SYNDROME BC_TAG  FLUSH_IC  Abox22   FLUSH_IC_ASM
+			    Abox24 Abox25   Abox26   Abox27        Abox28  Abox29    Abox30   Abox31 ];
+@endif # 21064
+
+@if defined(21164)
+attach variables [ ldst ] [   _    l    v    lv    q    lq    vq    lvq
+                              w   wl   wv   wlv   wq   wlq   wvq   wlvq
+			      a   al   av   alv   aq   alq   avq   alvq
+			     aw  awl  awv  awlv  awq  awlq  awvq  awlvq
+			      p   pl   vp   plv   pq   plq   vpq   plvq
+			     pw  pwl  pwv  pwlv  pwq  pwlq  pwvq  pwlvq
+			     pa  pal  pav  palv  paq  palq  pavq  palvq
+			    paw pawl pawv pawlv pawq pawlq pawvq pawlvq ];
+@endif
+
+#--------------------------------------------------------------------------
+# Tables
+
+# registers - left-hand-side (assignment)
+Ra_lhs: rega is rega { export rega; }
+Rc_lhs: regc is regc { export regc; }
+
+Ra: rega is rega { local tmp = rega; export tmp; }
+Rb: regb is regb { local tmp = regb; export tmp; }
+Fa: fa is fa { export fa; }
+Fb: fb is fb { export fb; }
+Fc: fc is fc { export fc; }
+@if defined(21064)
+Ix: ibox is ibox { tmp:8 = ibox; export tmp; }
+Ax: abox is abox { tmp:8 = abox; export tmp; }
+Temp: tmpidx is tmpidx { local tmp = tmpidx; export tmp; }
+hwaddr: hwdisp(Rb) is hwdisp & Rb & qw=0 { local ptr = (Rb + hwdisp) & ~1; export *[ram]:8 ptr; }
+hwaddr: hwdisp(Rb) is hwdisp & Rb & qw=1 { local ptr = (Rb + hwdisp) & ~3; export *[ram]:8 ptr; }
+hwmode: ".l/vir"         is phy=0 & alt=0 & rwc=0 & qw=0 { export 0:8; }
+hwmode: ".q/vir"         is phy=0 & alt=0 & rwc=0 & qw=1 { export 0:8; }
+hwmode: ".l/vir/rwc"     is phy=0 & alt=0 & rwc=1 & qw=0 { export 0:8; }
+hwmode: ".q/vir/rwc"     is phy=0 & alt=0 & rwc=1 & qw=1 { export 0:8; }
+hwmode: ".l/vir/alt"     is phy=0 & alt=1 & rwc=0 & qw=0 { export 0:8; }
+hwmode: ".q/vir/alt"     is phy=0 & alt=1 & rwc=0 & qw=1 { export 0:8; }
+hwmode: ".l/vir/alt/rwc" is phy=0 & alt=1 & rwc=1 & qw=0 { export 0:8; }
+hwmode: ".q/vir/alt/rwc" is phy=0 & alt=1 & rwc=1 & qw=1 { export 0:8; }
+hwmode: ".l/phy"         is phy=1 & alt=0 & rwc=0 & qw=0 { export 0:8; }
+hwmode: ".q/phy"         is phy=1 & alt=0 & rwc=0 & qw=1 { export 0:8; }
+hwmode: ".l/phy/rwc"     is phy=1 & alt=0 & rwc=1 & qw=0 { export 0:8; }
+hwmode: ".q/phy/rwc"     is phy=1 & alt=0 & rwc=1 & qw=1 { export 0:8; }
+hwmode: ".l/phy/alt"     is phy=1 & alt=1 & rwc=0 & qw=0 { export 0:8; }
+hwmode: ".q/phy/alt"     is phy=1 & alt=1 & rwc=0 & qw=1 { export 0:8; }
+hwmode: ".l/phy/alt/rwc" is phy=1 & alt=1 & rwc=1 & qw=0 { export 0:8; }
+hwmode: ".q/phy/alt/rwc" is phy=1 & alt=1 & rwc=1 & qw=1 { export 0:8; }
+@endif
+@if defined(VMS)
+Fa: FZ is fa=31 & FZ { export  0:8; }
+Ra: RZ is rega=31 & RZ { export  0:8; }
+Rb: RZ is regb=31 & RZ { export  0:8; }
+@else
+Ra: zero is rega=31 & zero   { export 0:8; }
+Rb: zero is regb=31 & zero   { export 0:8; }
+Fa: fzero is fa=31 & fzero { export  0:8; }
+@endif
+
+# LDAx
+
+#  LDA Ra, disp(31) -> LDA Ra, disp
+disp_regz: mdisp      is mdisp & regb=31 { val:8 = sext(mdisp:2); export *[const]:8 val; }
+#  LDA Ra, disp(Rb)
+disp_regb: mdisp(Rb)  is mdisp & Rb { ptr:8 = Rb + sext(mdisp:2); export ptr; }
+#  LDAH Ra, 32767(Rb)
+hdisp_regb: mdisp(Rb) is mdisp & Rb { ptr:8 = Rb + sext(mdisp:2)*65536; export ptr; }
+
+# PC relative displacement
+disp_pc: loc is bdisp [ loc = inst_next + (bdisp << 2); ] { export *[ram]:8 loc; }
+
+# Branch-prediction hint. It does not affect execution and is not a full
+# address (only target<15:0> for JMP/JSR, a software field for RET), so
+# show the raw field rather than an address Ghidra would turn into a reference.
+hint:    jdisp is jdisp { export *[const]:8 jdisp; }
+
+# arith operand
+op: lit is lit & is_lit = 1 { export *[const]:8 lit; }
+op: Rb  is Rb  & is_lit = 0 { export Rb; }
+
+# integer condition codes (for branch)
+
+icc: "EQ" is ccode=1 & is_i = 1 & Ra { tmp:1 = (Ra == 0); export tmp; }
+icc: "LT" is ccode=2 & is_i = 1 & Ra { tmp:1 = (Ra s< 0); export tmp; }
+icc: "LE" is ccode=3 & is_i = 1 & Ra { tmp:1 = (Ra s<= 0); export tmp; }
+icc: "NE" is ccode=5 & is_i = 1 & Ra { tmp:1 = (Ra != 0); export tmp; }
+icc: "GE" is ccode=6 & is_i = 1 & Ra { tmp:1 = (Ra s>= 0); export tmp; }
+icc: "GT" is ccode=7 & is_i = 1 & Ra { tmp:1 = (Ra s> 0); export tmp; }
+
+# float condition codes (for branch)
+fcc: "EQ" is ccode=1 & is_i = 0 & Fa { tmp:1 = (Fa f== 0); export tmp; }
+fcc: "LT" is ccode=2 & is_i = 0 & Fa { tmp:1 = (Fa f< 0); export tmp; }
+fcc: "LE" is ccode=3 & is_i = 0 & Fa { tmp:1 = (Fa f<= 0); export tmp; }
+fcc: "NE" is ccode=5 & is_i = 0 & Fa { tmp:1 = (Fa f!= 0); export tmp; }
+fcc: "GE" is ccode=6 & is_i = 0 & Fa { tmp:1 = (Fa f>= 0); export tmp; }
+fcc: "GT" is ccode=7 & is_i = 0 & Fa { tmp:1 = (Fa f> 0); export tmp; }
+
+#--------------------------------------------------------------------------
+# Mnemonics
+
+#=========================================================================
+# Memory Integer Load/Store Instructions
+#=========================================================================
+
+# load constant (== LDA a, disp(R31))
+:LDA  Ra_lhs, disp_regz is opcode=0x08 & Ra_lhs & disp_regz { Ra_lhs = disp_regz; }
+# load address
+:LDA  Ra_lhs, disp_regb is opcode=0x08 & Ra_lhs & disp_regb { Ra_lhs = disp_regb; }
+# load address high
+:LDAH Ra_lhs, hdisp_regb is opcode=0x09 & Ra_lhs & hdisp_regb { Ra_lhs = hdisp_regb; }
+
+# load zero-extended byte from memory
+:LDBU Ra_lhs, disp_regb is opcode=0x0a & Ra_lhs & disp_regb { Ra_lhs = zext(*:1 disp_regb); }
+:LDL  Ra_lhs, disp_regb is opcode=0x28 & Ra_lhs & disp_regb { Ra_lhs = sext(*:4 disp_regb); }
+:LDQ  Ra_lhs, disp_regb is opcode=0x29 & Ra_lhs & disp_regb { Ra_lhs = *disp_regb; }
+:LDWU Ra_lhs, disp_regb is opcode=0x0c & Ra_lhs & disp_regb { Ra_lhs = zext(*:2 disp_regb); }
+
+# load unaligned memory. ldq_u r31,0(sp) is the canonical UNOP (matches objdump).
+:UNOP is opcode=0x0b & rega=31 & regb=30 & mdisp=0 { }
+:LDQ_U Ra_lhs, disp_regb is opcode=0x0b & Ra_lhs & disp_regb { local ptr = disp_regb & ~7; Ra_lhs = *ptr; }
+
+# load memory locked
+:LDL_L  Ra_lhs, disp_regb is opcode=0x2a & Ra_lhs & disp_regb { Ra_lhs = sext(*:4 disp_regb); }
+:LDQ_L  Ra_lhs, disp_regb is opcode=0x2b & Ra_lhs & disp_regb { Ra_lhs = *disp_regb; }
+
+# store to memory conditional
+:STL_C  Ra, disp_regb is opcode=0x2e & Ra & disp_regb { *:4 disp_regb = Ra:4; }
+:STQ_C  Ra, disp_regb is opcode=0x2f & Ra & disp_regb { *disp_regb = Ra; }
+
+# store to memory
+:STB  Ra, disp_regb is opcode=0x0e & Ra & disp_regb { *:1 disp_regb = Ra:1; }
+:STL  Ra, disp_regb is opcode=0x2c & Ra & disp_regb { *:4 disp_regb = Ra:4; }
+:STQ  Ra, disp_regb is opcode=0x2d & Ra & disp_regb { *disp_regb = Ra; }
+:STW  Ra, disp_regb is opcode=0x0d & Ra & disp_regb { *:2 disp_regb = Ra:2; }
+
+# store to unaligned
+:STQ_U  Ra, disp_regb is opcode=0x0f & Ra & disp_regb { local ptr = disp_regb & ~7; *ptr = Ra; }
+
+# Prefetch hints: load instructions with the destination register set to 31.
+# More-constrained than the plain loads, so they take precedence.
+define pcodeop prefetch;
+:PREFETCH     disp_regb is opcode=0x28 & rega=31 & disp_regb { prefetch(disp_regb); }
+:PREFETCH_EN  disp_regb is opcode=0x29 & rega=31 & disp_regb { prefetch(disp_regb); }
+:PREFETCH_M   disp_regb is opcode=0x22 & fa=31 & disp_regb { prefetch(disp_regb); }
+:PREFETCH_MEN disp_regb is opcode=0x23 & fa=31 & disp_regb { prefetch(disp_regb); }
+
+#=========================================================================
+# Control Instructions
+#=========================================================================
+
+# PC-relative branch
+:BR           disp_pc is opcode=0x30 & rega=31 & disp_pc {                     goto disp_pc; }
+:BR   Ra_lhs, disp_pc is opcode=0x30 & Ra_lhs  & disp_pc { Ra_lhs = inst_next; goto disp_pc; }
+:BSR          disp_pc is opcode=0x34 & rega=31 & disp_pc {                     call disp_pc; }
+:BSR  Ra_lhs, disp_pc is opcode=0x34 & Ra_lhs  & disp_pc { Ra_lhs = inst_next; call disp_pc; }
+
+# PC-relative branch conditional
+:BLBC  Ra, disp_pc is bcode=0x3 & is_i=1 & ccode=0 & Ra & disp_pc { if ((Ra & 1) == 0) goto disp_pc; }
+:BLBS  Ra, disp_pc is bcode=0x3 & is_i=1 & ccode=4 & Ra & disp_pc { if ((Ra & 1) != 0) goto disp_pc; }
+:B^icc Ra, disp_pc is bcode=0x3 & is_i=1 & icc     & Ra & disp_pc { if (icc) goto disp_pc; }
+
+# jumps
+# The target comes from Rbv, the return address is written to Ra; latch the
+# target first since Ra and Rb may be the same register.
+:JMP           Ra_lhs,(Rb),hint is opcode=0x1a & jop = 0 & Ra_lhs  & Rb & hint    { local t=Rb; Ra_lhs = inst_next; goto [t]; }
+:JSR           Ra_lhs,(Rb),hint is opcode=0x1a & jop = 1 & Ra_lhs  & Rb & hint    { local t=Rb; Ra_lhs = inst_next; call [t]; }
+:RET                            is opcode=0x1a & jop = 2 & rega=31 & regb=26 & Rb & jdisp=1 { return [Rb]; }
+:RET           (Rb)             is opcode=0x1a & jop = 2 & rega=31 & Rb & jdisp=0 { return [Rb]; }
+:RET           Ra_lhs,(Rb),hint is opcode=0x1a & jop = 2 & Ra_lhs  & Rb & hint    { local t=Rb; Ra_lhs = inst_next; return [t]; }
+:JSR_COROUTINE Ra_lhs,(Rb),hint is opcode=0x1a & jop = 3 & Ra_lhs  & Rb & hint    { local t=Rb; Ra_lhs = inst_next; call [t]; }
+
+#=========================================================================
+# Integer Arithmetic Instructions
+#=========================================================================
+
+# add
+:SEXTL      op, Rc_lhs is opcode=0x10 & ofunc=0x00 & rega=31 & op & Rc_lhs { Rc_lhs = sext(op:4); }
+:ADDL   Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x00 & Ra & op & Rc_lhs { local tmp = Ra:4 + op:4; Rc_lhs = sext(tmp); }
+:ADDL^"/V"   Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x40 & Ra & op & Rc_lhs { local tmp = Ra:4 + op:4; Rc_lhs = sext(tmp); }
+:S4ADDL Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x02 & Ra & op & Rc_lhs { local tmp = Ra:4 << 2; tmp = tmp + op:4; Rc_lhs = sext(tmp); }
+:S8ADDL Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x12 & Ra & op & Rc_lhs { local tmp = Ra:4 << 3; tmp = tmp + op:4; Rc_lhs = sext(tmp); }
+:ADDQ   Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x20 & Ra & op & Rc_lhs { Rc_lhs = Ra + op; }
+:ADDQ^"/V"   Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x60 & Ra & op & Rc_lhs { Rc_lhs = Ra + op; }
+:S4ADDQ Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x22 & Ra & op & Rc_lhs { local tmp = Ra << 2; Rc_lhs = tmp + op; }
+:S8ADDQ Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x32 & Ra & op & Rc_lhs { local tmp = Ra << 3; Rc_lhs = tmp + op; }
+
+# compare
+:CMPEQ  Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x2d & Ra & op & Rc_lhs { Rc_lhs = zext(Ra == op); }
+:CMPLE  Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x6d & Ra & op & Rc_lhs { Rc_lhs = zext(Ra s<= op); }
+:CMPLT  Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x4d & Ra & op & Rc_lhs { Rc_lhs = zext(Ra s< op); }
+:CMPULE Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x3d & Ra & op & Rc_lhs { Rc_lhs = zext(Ra <= op); }
+:CMPULT Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x1d & Ra & op & Rc_lhs { Rc_lhs = zext(Ra < op); }
+
+# count bits
+define pcodeop count_leading_zeros;
+define pcodeop count_trailing_zeros;
+:CTLZ   Rb, Rc_lhs     is opcode=0x1c & ofunc=0x32 & rega=31 & Rb & Rc_lhs { Rc_lhs = count_leading_zeros(Rb); }
+:CTPOP  Rb, Rc_lhs     is opcode=0x1c & ofunc=0x30 & rega=31 & Rb & Rc_lhs { Rc_lhs = popcount(Rb); }
+:CTTZ   Rb, Rc_lhs     is opcode=0x1c & ofunc=0x33 & rega=31 & Rb & Rc_lhs { Rc_lhs = count_trailing_zeros(Rb); }
+
+# multiply
+:MULL      Ra, op, Rc_lhs is opcode=0x13 & ofunc=0x00 & Ra & op & Rc_lhs { Rc_lhs = sext(Ra:4 * op:4); }
+:MULL^"/V" Ra, op, Rc_lhs is opcode=0x13 & ofunc=0x40 & Ra & op & Rc_lhs { Rc_lhs = sext(Ra:4 * op:4); }
+:MULQ      Ra, op, Rc_lhs is opcode=0x13 & ofunc=0x20 & Ra & op & Rc_lhs { Rc_lhs = Ra * op; }
+:MULQ^"/V" Ra, op, Rc_lhs is opcode=0x13 & ofunc=0x60 & Ra & op & Rc_lhs { Rc_lhs = Ra * op; }
+:UMULH     Ra, op, Rc_lhs is opcode=0x13 & ofunc=0x30 & Ra & op & Rc_lhs { tmp:16 = zext(Ra) * zext(op); tmp = (tmp >> 64); Rc_lhs = tmp:8; }
+
+# subtract
+:NEGL       op, Rc_lhs is opcode=0x10 & ofunc=0x09 & rega=31 & op & Rc_lhs { Rc_lhs = sext(- op:4); }
+:SUBL   Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x09 & Ra & op & Rc_lhs { local tmp = Ra:4 - op:4; Rc_lhs = sext(tmp); }
+:SUBL^"/V"   Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x49 & Ra & op & Rc_lhs { local tmp = Ra:4 - op:4; Rc_lhs = sext(tmp); }
+:S4SUBL Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x0b & Ra & op & Rc_lhs { local tmp = Ra:4 << 2; tmp = tmp - op:4; Rc_lhs = sext(tmp); }
+:S8SUBL Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x1b & Ra & op & Rc_lhs { local tmp = Ra:4 << 3; tmp = tmp - op:4; Rc_lhs = sext(tmp); }
+:NEGQ       op, Rc_lhs is opcode=0x10 & ofunc=0x29 & rega=31 & op & Rc_lhs { Rc_lhs = - op; }
+:SUBQ   Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x29 & Ra & op & Rc_lhs { Rc_lhs = Ra - op; }
+:SUBQ^"/V"   Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x69 & Ra & op & Rc_lhs { Rc_lhs = Ra - op; }
+:S4SUBQ Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x2b & Ra & op & Rc_lhs { local tmp = Ra << 2; Rc_lhs = tmp - op; }
+:S8SUBQ Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x3b & Ra & op & Rc_lhs { local tmp = Ra << 3; Rc_lhs = tmp - op; }
+
+# logical functions
+:AND   Ra, op, Rc_lhs is opcode=0x11 & ofunc=0x00 & Ra & op & Rc_lhs    { Rc_lhs = Ra & op; }
+:BIC   Ra, op, Rc_lhs is opcode=0x11 & ofunc=0x08 & Ra & op & Rc_lhs    { Rc_lhs = Ra & ~op; }
+:NOP           is opcode=0x11 & ofunc=0x20 & rega=31 & regb=31 & regc=31 & is_lit=0 { }
+:CLR           Rc_lhs is opcode=0x11 & ofunc=0x20 & rega=31 & regb=31 & is_lit=0 & Rc_lhs { Rc_lhs = 0; }
+:MOV       op, Rc_lhs is opcode=0x11 & ofunc=0x20 & rega=31 & op & Rc_lhs { Rc_lhs = op; }
+# univdreams: register operand only (a literal overlaps regb)
+:MOV       op, Rc_lhs is opcode=0x11 & ofunc=0x20 & rega=regb & is_lit=0 & op & Rc_lhs { Rc_lhs = op; }
+:BIS   Ra, op, Rc_lhs is opcode=0x11 & ofunc=0x20 & Ra & op & Rc_lhs    { Rc_lhs = Ra | op; }
+:EQV   Ra, op, Rc_lhs is opcode=0x11 & ofunc=0x48 & Ra & op & Rc_lhs    { Rc_lhs = Ra ^ ~op; }
+:NOT       op, Rc_lhs is opcode=0x11 & ofunc=0x28 & rega=31 & op & Rc_lhs { Rc_lhs = ~op; }
+:ORNOT Ra, op, Rc_lhs is opcode=0x11 & ofunc=0x28 & Ra & op & Rc_lhs    { Rc_lhs = Ra | ~op; }
+:XOR   Ra, op, Rc_lhs is opcode=0x11 & ofunc=0x40 & Ra & op & Rc_lhs    { Rc_lhs = Ra ^ op; }
+
+macro cmov(condition,reg,val) {
+  if (!(condition)) goto <skip>;
+  reg = val;
+<skip>
+}
+
+# conditional move
+:CMOVEQ  Ra, op, Rc_lhs is opcode=0x11 & ofunc=0x24 & Ra & op & Rc_lhs  { cmov(Ra == 0,Rc_lhs,op); }
+:CMOVGE  Ra, op, Rc_lhs is opcode=0x11 & ofunc=0x46 & Ra & op & Rc_lhs  { cmov(Ra s>= 0,Rc_lhs,op); }
+:CMOVGT  Ra, op, Rc_lhs is opcode=0x11 & ofunc=0x66 & Ra & op & Rc_lhs  { cmov(Ra s> 0,Rc_lhs,op); }
+:CMOVLBC Ra, op, Rc_lhs is opcode=0x11 & ofunc=0x16 & Ra & op & Rc_lhs  { cmov((Ra & 1) == 0,Rc_lhs,op); }
+:CMOVLBS Ra, op, Rc_lhs is opcode=0x11 & ofunc=0x14 & Ra & op & Rc_lhs  { cmov((Ra & 1) == 1,Rc_lhs,op); }
+:CMOVLE  Ra, op, Rc_lhs is opcode=0x11 & ofunc=0x64 & Ra & op & Rc_lhs  { cmov(Ra s<= 0,Rc_lhs,op); }
+:CMOVLT  Ra, op, Rc_lhs is opcode=0x11 & ofunc=0x44 & Ra & op & Rc_lhs  { cmov(Ra s< 0,Rc_lhs,op); }
+:CMOVNE  Ra, op, Rc_lhs is opcode=0x11 & ofunc=0x26 & Ra & op & Rc_lhs  { cmov(Ra != 0,Rc_lhs,op); }
+
+# shift logical
+:SLL Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x39 & Ra & op & Rc_lhs { Rc_lhs = Ra << op[0,6]; }
+:SRL Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x34 & Ra & op & Rc_lhs { Rc_lhs = Ra >> op[0,6]; }
+
+# shift arithmetic
+:SRA Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x3c & Ra & op & Rc_lhs { Rc_lhs = Ra s>> op[0,6]; }
+
+#=========================================================================
+# Byte Manipulation Instructions
+#=========================================================================
+
+# compare byte: per-byte unsigned >=, one result bit per byte in Rc<7:0>
+:CMPBGE Ra, op, Rc_lhs is opcode=0x10 & ofunc=0x0f & Ra & op & Rc_lhs {
+  local r:1 = 0;
+  local c:1 = Ra[0,8]  >= op[0,8];  r = r | (c << 0);
+  c = Ra[8,8]   >= op[8,8];  r = r | (c << 1);
+  c = Ra[16,8]  >= op[16,8]; r = r | (c << 2);
+  c = Ra[24,8]  >= op[24,8]; r = r | (c << 3);
+  c = Ra[32,8]  >= op[32,8]; r = r | (c << 4);
+  c = Ra[40,8]  >= op[40,8]; r = r | (c << 5);
+  c = Ra[48,8]  >= op[48,8]; r = r | (c << 6);
+  c = Ra[56,8]  >= op[56,8]; r = r | (c << 7);
+  Rc_lhs = zext(r);
+}
+
+# extract byte. Byte position = op<2:0>, shift = pos*8 bits. EXTxH shifts left
+# by (64 - pos*8)<5:0>.
+macro ext_l(rav, pos, rc, mask) { local sh:8 = (pos & 7) << 3; rc = (rav >> sh) & mask; }
+macro ext_h(rav, pos, rc, mask) { local sh:8 = (64 - ((pos & 7) << 3)) & 0x3f; rc = (rav << sh) & mask; }
+:EXTBL Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x06 & Ra & op & Rc_lhs { ext_l(Ra, op, Rc_lhs, 0xff:8); }
+:EXTWL Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x16 & Ra & op & Rc_lhs { ext_l(Ra, op, Rc_lhs, 0xffff:8); }
+:EXTLL Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x26 & Ra & op & Rc_lhs { ext_l(Ra, op, Rc_lhs, 0xffffffff:8); }
+:EXTQL Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x36 & Ra & op & Rc_lhs { ext_l(Ra, op, Rc_lhs, 0xffffffffffffffff:8); }
+:EXTWH Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x5a & Ra & op & Rc_lhs { ext_h(Ra, op, Rc_lhs, 0xffff:8); }
+:EXTLH Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x6a & Ra & op & Rc_lhs { ext_h(Ra, op, Rc_lhs, 0xffffffff:8); }
+:EXTQH Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x7a & Ra & op & Rc_lhs { ext_h(Ra, op, Rc_lhs, 0xffffffffffffffff:8); }
+
+# byte insert. ins_l keeps the low 8 bytes of the shifted field, ins_h the high.
+macro ins_l(rav, pos, rc, mask) { local sh:8 = (pos & 7) << 3; local t:16 = zext(rav & mask) << sh; rc = t:8; }
+macro ins_h(rav, pos, rc, mask) { local sh:8 = (pos & 7) << 3; local t:16 = zext(rav & mask) << sh; t = t >> 64; rc = t:8; }
+:INSBL Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x0b & Ra & op & Rc_lhs { ins_l(Ra, op, Rc_lhs, 0xff:8); }
+:INSWL Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x1b & Ra & op & Rc_lhs { ins_l(Ra, op, Rc_lhs, 0xffff:8); }
+:INSLL Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x2b & Ra & op & Rc_lhs { ins_l(Ra, op, Rc_lhs, 0xffffffff:8); }
+:INSQL Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x3b & Ra & op & Rc_lhs { ins_l(Ra, op, Rc_lhs, 0xffffffffffffffff:8); }
+:INSWH Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x57 & Ra & op & Rc_lhs { ins_h(Ra, op, Rc_lhs, 0xffff:8); }
+:INSLH Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x67 & Ra & op & Rc_lhs { ins_h(Ra, op, Rc_lhs, 0xffffffff:8); }
+:INSQH Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x77 & Ra & op & Rc_lhs { ins_h(Ra, op, Rc_lhs, 0xffffffffffffffff:8); }
+
+# byte mask. msk_l clears the field within the low quadword, msk_h the high.
+macro msk_l(rav, pos, rc, mask) { local sh:8 = (pos & 7) << 3; local m:16 = zext(mask) << sh; rc = rav & ~(m:8); }
+macro msk_h(rav, pos, rc, mask) { local sh:8 = (pos & 7) << 3; local m:16 = zext(mask) << sh; m = m >> 64; rc = rav & ~(m:8); }
+:MSKBL Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x02 & Ra & op & Rc_lhs { msk_l(Ra, op, Rc_lhs, 0xff:8); }
+:MSKWL Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x12 & Ra & op & Rc_lhs { msk_l(Ra, op, Rc_lhs, 0xffff:8); }
+:MSKLL Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x22 & Ra & op & Rc_lhs { msk_l(Ra, op, Rc_lhs, 0xffffffff:8); }
+:MSKQL Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x32 & Ra & op & Rc_lhs { msk_l(Ra, op, Rc_lhs, 0xffffffffffffffff:8); }
+:MSKWH Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x52 & Ra & op & Rc_lhs { msk_h(Ra, op, Rc_lhs, 0xffff:8); }
+:MSKLH Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x62 & Ra & op & Rc_lhs { msk_h(Ra, op, Rc_lhs, 0xffffffff:8); }
+:MSKQH Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x72 & Ra & op & Rc_lhs { msk_h(Ra, op, Rc_lhs, 0xffffffffffffffff:8); }
+
+# sign extend
+:SEXTB op, Rc_lhs is opcode=0x1c & ofunc=0x00 & rega=31 & op & Rc_lhs { Rc_lhs = sext(op:1); }
+:SEXTW op, Rc_lhs is opcode=0x1c & ofunc=0x01 & rega=31 & op & Rc_lhs { Rc_lhs = sext(op:2); }
+
+#=========================================================================
+# Multimedia (MVI) and FIX extensions (opcode 0x1c)
+#=========================================================================
+
+# SIMD byte/word ops: per-element semantics are not expanded, so model them as
+# pcodeops that take the two source quadwords and produce the packed result.
+define pcodeop pixel_error;          # PERR  (sum of |byte differences|)
+define pcodeop min_signed_bytes;
+define pcodeop min_signed_words;
+define pcodeop min_unsigned_bytes;
+define pcodeop min_unsigned_words;
+define pcodeop max_signed_bytes;
+define pcodeop max_signed_words;
+define pcodeop max_unsigned_bytes;
+define pcodeop max_unsigned_words;
+define pcodeop float_to_int_s;       # FTOIS register bit repack
+
+:PERR   Ra, op, Rc_lhs is opcode=0x1c & ofunc=0x31 & Ra & op & Rc_lhs { Rc_lhs = pixel_error(Ra, op); }
+:MINSB8 Ra, op, Rc_lhs is opcode=0x1c & ofunc=0x38 & Ra & op & Rc_lhs { Rc_lhs = min_signed_bytes(Ra, op); }
+:MINSW4 Ra, op, Rc_lhs is opcode=0x1c & ofunc=0x39 & Ra & op & Rc_lhs { Rc_lhs = min_signed_words(Ra, op); }
+:MINUB8 Ra, op, Rc_lhs is opcode=0x1c & ofunc=0x3a & Ra & op & Rc_lhs { Rc_lhs = min_unsigned_bytes(Ra, op); }
+:MINUW4 Ra, op, Rc_lhs is opcode=0x1c & ofunc=0x3b & Ra & op & Rc_lhs { Rc_lhs = min_unsigned_words(Ra, op); }
+:MAXUB8 Ra, op, Rc_lhs is opcode=0x1c & ofunc=0x3c & Ra & op & Rc_lhs { Rc_lhs = max_unsigned_bytes(Ra, op); }
+:MAXUW4 Ra, op, Rc_lhs is opcode=0x1c & ofunc=0x3d & Ra & op & Rc_lhs { Rc_lhs = max_unsigned_words(Ra, op); }
+:MAXSB8 Ra, op, Rc_lhs is opcode=0x1c & ofunc=0x3e & Ra & op & Rc_lhs { Rc_lhs = max_signed_bytes(Ra, op); }
+:MAXSW4 Ra, op, Rc_lhs is opcode=0x1c & ofunc=0x3f & Ra & op & Rc_lhs { Rc_lhs = max_signed_words(Ra, op); }
+
+# unpack low bytes to words / longwords; pack low byte of each word / longword
+:UNPKBW Rb, Rc_lhs is opcode=0x1c & ofunc=0x34 & rega=31 & Rb & Rc_lhs {
+  local r:8 = 0;
+  r[0,8] = Rb[0,8]; r[16,8] = Rb[8,8]; r[32,8] = Rb[16,8]; r[48,8] = Rb[24,8];
+  Rc_lhs = r;
+}
+:UNPKBL Rb, Rc_lhs is opcode=0x1c & ofunc=0x35 & rega=31 & Rb & Rc_lhs {
+  local r:8 = 0;
+  r[0,8] = Rb[0,8]; r[32,8] = Rb[8,8];
+  Rc_lhs = r;
+}
+:PKWB Rb, Rc_lhs is opcode=0x1c & ofunc=0x36 & rega=31 & Rb & Rc_lhs {
+  local r:8 = 0;
+  r[0,8] = Rb[0,8]; r[8,8] = Rb[16,8]; r[16,8] = Rb[32,8]; r[24,8] = Rb[48,8];
+  Rc_lhs = r;
+}
+:PKLB Rb, Rc_lhs is opcode=0x1c & ofunc=0x37 & rega=31 & Rb & Rc_lhs {
+  local r:8 = 0;
+  r[0,8] = Rb[0,8]; r[8,8] = Rb[32,8];
+  Rc_lhs = r;
+}
+
+# FIX: move S/T float register to integer register
+:FTOIT Fa, Rc_lhs is opcode=0x1c & ofunc=0x70 & Fa & regb=31 & Rc_lhs { Rc_lhs = Fa; }
+:FTOIS Fa, Rc_lhs is opcode=0x1c & ofunc=0x78 & Fa & regb=31 & Rc_lhs { Rc_lhs = float_to_int_s(Fa); }
+
+#=========================================================================
+# Independent Floating-Point Instructions (opcode 0x17)
+#=========================================================================
+
+define pcodeop cvt_longword_to_quad;   # CVTLQ
+define pcodeop cvt_quad_to_longword;   # CVTQL
+define pcodeop set_fpcr;
+define pcodeop get_fpcr;
+
+# copy sign / copy sign-and-exponent
+:FNOP  is opcode=0x17 & fpfunc=0x020 & fa=31 & fb=31 & fc=31 { }
+:FCLR  Fc is opcode=0x17 & fpfunc=0x020 & fa=31 & fb=31 & Fc { Fc = 0; }
+:FABS  Fb, Fc is opcode=0x17 & fpfunc=0x020 & fa=31 & Fb & Fc { Fc = Fb & 0x7fffffffffffffff; }
+:CPYS  Fa, Fb, Fc is opcode=0x17 & fpfunc=0x020 & Fa & Fb & Fc { Fc = (Fa & 0x8000000000000000) | (Fb & 0x7fffffffffffffff); }
+:CPYSN Fa, Fb, Fc is opcode=0x17 & fpfunc=0x021 & Fa & Fb & Fc { Fc = ((Fa & 0x8000000000000000) ^ 0x8000000000000000) | (Fb & 0x7fffffffffffffff); }
+:CPYSE Fa, Fb, Fc is opcode=0x17 & fpfunc=0x022 & Fa & Fb & Fc { Fc = (Fa & 0xfff0000000000000) | (Fb & 0x000fffffffffffff); }
+
+# longword <-> quadword conversions in float registers
+:CVTLQ      Fb, Fc is opcode=0x17 & fpfunc=0x010 & fa=31 & Fb & Fc { Fc = cvt_longword_to_quad(Fb); }
+:CVTQL      Fb, Fc is opcode=0x17 & fpfunc=0x030 & fa=31 & Fb & Fc { Fc = cvt_quad_to_longword(Fb); }
+:CVTQL^"/V" Fb, Fc is opcode=0x17 & fpfunc=0x130 & fa=31 & Fb & Fc { Fc = cvt_quad_to_longword(Fb); }
+:CVTQL^"/SV" Fb, Fc is opcode=0x17 & fpfunc=0x530 & fa=31 & Fb & Fc { Fc = cvt_quad_to_longword(Fb); }
+
+# FPCR moves (Fa == Fb == Fc by convention)
+:MT_FPCR Fa is opcode=0x17 & fpfunc=0x024 & Fa { set_fpcr(Fa); }
+:MF_FPCR Fa is opcode=0x17 & fpfunc=0x025 & Fa { Fa = get_fpcr(); }
+
+# floating conditional move: move Fb into Fc if Fa meets the test
+:FCMOVEQ Fa, Fb, Fc is opcode=0x17 & fpfunc=0x02a & Fa & Fb & Fc { cmov(Fa f== 0, Fc, Fb); }
+:FCMOVNE Fa, Fb, Fc is opcode=0x17 & fpfunc=0x02b & Fa & Fb & Fc { cmov(Fa f!= 0, Fc, Fb); }
+:FCMOVLT Fa, Fb, Fc is opcode=0x17 & fpfunc=0x02c & Fa & Fb & Fc { cmov(Fa f< 0, Fc, Fb); }
+:FCMOVGE Fa, Fb, Fc is opcode=0x17 & fpfunc=0x02d & Fa & Fb & Fc { cmov(Fa f>= 0, Fc, Fb); }
+:FCMOVLE Fa, Fb, Fc is opcode=0x17 & fpfunc=0x02e & Fa & Fb & Fc { cmov(Fa f<= 0, Fc, Fb); }
+:FCMOVGT Fa, Fb, Fc is opcode=0x17 & fpfunc=0x02f & Fa & Fb & Fc { cmov(Fa f> 0, Fc, Fb); }
+
+#=========================================================================
+# Integer/Floating moves and square root (opcode 0x14, ITFP)
+#=========================================================================
+
+define pcodeop int_to_float_s;    # ITOFS bit repack
+define pcodeop int_to_float_f;    # ITOFF bit repack
+define pcodeop float_sqrt;
+
+# integer register -> floating register
+:ITOFS Ra, Fc is opcode=0x14 & fpfunc=0x004 & Ra & fb=31 & Fc { Fc = int_to_float_s(Ra); }
+:ITOFF Ra, Fc is opcode=0x14 & fpfunc=0x014 & Ra & fb=31 & Fc { Fc = int_to_float_f(Ra); }
+:ITOFT Ra, Fc is opcode=0x14 & fpfunc=0x024 & Ra & fb=31 & Fc { Fc = Ra; }
+
+# square root (unqualified forms)
+:SQRTF Fb, Fc is opcode=0x14 & fpfunc=0x08a & fa=31 & Fb & Fc { Fc = float_sqrt(Fb); }
+:SQRTG Fb, Fc is opcode=0x14 & fpfunc=0x0aa & fa=31 & Fb & Fc { Fc = float_sqrt(Fb); }
+:SQRTS Fb, Fc is opcode=0x14 & fpfunc=0x08b & fa=31 & Fb & Fc { Fc = float_sqrt(Fb); }
+:SQRTT Fb, Fc is opcode=0x14 & fpfunc=0x0ab & fa=31 & Fb & Fc { Fc = float_sqrt(Fb); }
+
+#=========================================================================
+# IEEE (opcode 0x16) and VAX (opcode 0x15) floating-point arithmetic
+#
+# The 11-bit function code splits into an operation/precision part (fp_lo)
+# and a round/trap qualifier (fp_hi). The qualifier subtables decode every
+# documented suffix; the arithmetic is modeled with float p-code (S is
+# treated as a double here — adequate for analysis, not bit-exact rounding).
+#=========================================================================
+
+# IEEE round/trap qualifier suffixes (Table C-3)
+ieeequal: ""      is fp_hi=0x02 { }
+ieeequal: "/C"    is fp_hi=0x00 { }
+ieeequal: "/M"    is fp_hi=0x01 { }
+ieeequal: "/D"    is fp_hi=0x03 { }
+ieeequal: "/U"    is fp_hi=0x06 { }
+ieeequal: "/UC"   is fp_hi=0x04 { }
+ieeequal: "/UM"   is fp_hi=0x05 { }
+ieeequal: "/UD"   is fp_hi=0x07 { }
+ieeequal: "/SU"   is fp_hi=0x16 { }
+ieeequal: "/SUC"  is fp_hi=0x14 { }
+ieeequal: "/SUM"  is fp_hi=0x15 { }
+ieeequal: "/SUD"  is fp_hi=0x17 { }
+ieeequal: "/SUI"  is fp_hi=0x1e { }
+ieeequal: "/SUIC" is fp_hi=0x1c { }
+ieeequal: "/SUIM" is fp_hi=0x1d { }
+ieeequal: "/SUID" is fp_hi=0x1f { }
+
+# VAX round/trap qualifier suffixes (Table C-4)
+vaxqual: ""     is fp_hi=0x02 { }
+vaxqual: "/C"   is fp_hi=0x00 { }
+vaxqual: "/U"   is fp_hi=0x06 { }
+vaxqual: "/UC"  is fp_hi=0x04 { }
+vaxqual: "/S"   is fp_hi=0x12 { }
+vaxqual: "/SC"  is fp_hi=0x10 { }
+vaxqual: "/SU"  is fp_hi=0x16 { }
+vaxqual: "/SUC" is fp_hi=0x14 { }
+
+# IEEE convert-to-integer qualifiers (V/SV family; same slots as ieeequal but
+# printed with V instead of U). Used by CVTTQ.
+cvtqual: ""      is fp_hi=0x02 { }
+cvtqual: "/C"    is fp_hi=0x00 { }
+cvtqual: "/M"    is fp_hi=0x01 { }
+cvtqual: "/D"    is fp_hi=0x03 { }
+cvtqual: "/V"    is fp_hi=0x06 { }
+cvtqual: "/VC"   is fp_hi=0x04 { }
+cvtqual: "/VM"   is fp_hi=0x05 { }
+cvtqual: "/VD"   is fp_hi=0x07 { }
+cvtqual: "/SV"   is fp_hi=0x16 { }
+cvtqual: "/SVC"  is fp_hi=0x14 { }
+cvtqual: "/SVM"  is fp_hi=0x15 { }
+cvtqual: "/SVD"  is fp_hi=0x17 { }
+cvtqual: "/SVI"  is fp_hi=0x1e { }
+cvtqual: "/SVIC" is fp_hi=0x1c { }
+cvtqual: "/SVIM" is fp_hi=0x1d { }
+cvtqual: "/SVID" is fp_hi=0x1f { }
+
+# VAX CVTGQ qualifiers (Table C-4)
+cvtgqual: ""     is fp_hi=0x02 { }
+cvtgqual: "/C"   is fp_hi=0x00 { }
+cvtgqual: "/V"   is fp_hi=0x06 { }
+cvtgqual: "/VC"  is fp_hi=0x04 { }
+cvtgqual: "/S"   is fp_hi=0x12 { }
+cvtgqual: "/SC"  is fp_hi=0x10 { }
+cvtgqual: "/SV"  is fp_hi=0x16 { }
+cvtgqual: "/SVC" is fp_hi=0x14 { }
+
+# CVTST qualifiers (none, /S)
+cvstqual: ""   is fp_hi=0x0a { }
+cvstqual: "/S" is fp_hi=0x1a { }
+
+:ADDS^ieeequal Fa, Fb, Fc is opcode=0x16 & fp_lo=0x00 & ieeequal & Fa & Fb & Fc { Fc = Fa f+ Fb; }
+:NEGS Fb, Fc is opcode=0x16 & fpfunc=0x081 & fa=31 & Fb & Fc { Fc = Fb ^ 0x8000000000000000; }
+:SUBS^ieeequal Fa, Fb, Fc is opcode=0x16 & fp_lo=0x01 & ieeequal & Fa & Fb & Fc { Fc = Fa f- Fb; }
+:MULS^ieeequal Fa, Fb, Fc is opcode=0x16 & fp_lo=0x02 & ieeequal & Fa & Fb & Fc { Fc = Fa f* Fb; }
+:DIVS^ieeequal Fa, Fb, Fc is opcode=0x16 & fp_lo=0x03 & ieeequal & Fa & Fb & Fc { Fc = Fa f/ Fb; }
+:ADDT^ieeequal Fa, Fb, Fc is opcode=0x16 & fp_lo=0x20 & ieeequal & Fa & Fb & Fc { Fc = Fa f+ Fb; }
+:NEGT Fb, Fc is opcode=0x16 & fpfunc=0x0a1 & fa=31 & Fb & Fc { Fc = Fb ^ 0x8000000000000000; }
+:SUBT^ieeequal Fa, Fb, Fc is opcode=0x16 & fp_lo=0x21 & ieeequal & Fa & Fb & Fc { Fc = Fa f- Fb; }
+:MULT^ieeequal Fa, Fb, Fc is opcode=0x16 & fp_lo=0x22 & ieeequal & Fa & Fb & Fc { Fc = Fa f* Fb; }
+:DIVT^ieeequal Fa, Fb, Fc is opcode=0x16 & fp_lo=0x23 & ieeequal & Fa & Fb & Fc { Fc = Fa f/ Fb; }
+
+:CMPTUN^ieeequal Fa, Fb, Fc is opcode=0x16 & fp_lo=0x24 & ieeequal & Fa & Fb & Fc { Fc = zext(Fa f!= Fb); }
+:CMPTEQ^ieeequal Fa, Fb, Fc is opcode=0x16 & fp_lo=0x25 & ieeequal & Fa & Fb & Fc { Fc = zext(Fa f== Fb); }
+:CMPTLT^ieeequal Fa, Fb, Fc is opcode=0x16 & fp_lo=0x26 & ieeequal & Fa & Fb & Fc { Fc = zext(Fa f< Fb); }
+:CMPTLE^ieeequal Fa, Fb, Fc is opcode=0x16 & fp_lo=0x27 & ieeequal & Fa & Fb & Fc { Fc = zext(Fa f<= Fb); }
+
+# IEEE conversions (qualified). Convert-to-integer (CVTTQ) uses the V/SV
+# qualifier family; CVTST uses none//S. fp_lo distinguishes the operation.
+define pcodeop cvt_t_to_s;
+define pcodeop cvt_t_to_q;
+define pcodeop cvt_q_to_s;
+define pcodeop cvt_q_to_t;
+define pcodeop cvt_s_to_t;
+:CVTTS^ieeequal Fb, Fc is opcode=0x16 & fp_lo=0x2c & ieeequal & fa=31 & Fb & Fc { Fc = cvt_t_to_s(Fb); }
+:CVTTQ^cvtqual  Fb, Fc is opcode=0x16 & fp_lo=0x2f & cvtqual  & fa=31 & Fb & Fc { Fc = cvt_t_to_q(Fb); }
+:CVTQS^ieeequal Fb, Fc is opcode=0x16 & fp_lo=0x3c & ieeequal & fa=31 & Fb & Fc { Fc = cvt_q_to_s(Fb); }
+:CVTQT^ieeequal Fb, Fc is opcode=0x16 & fp_lo=0x3e & ieeequal & fa=31 & Fb & Fc { Fc = cvt_q_to_t(Fb); }
+:CVTST^cvstqual Fb, Fc is opcode=0x16 & fp_lo=0x2c & cvstqual & fa=31 & Fb & Fc { Fc = cvt_s_to_t(Fb); }
+
+:ADDF^vaxqual Fa, Fb, Fc is opcode=0x15 & fp_lo=0x00 & vaxqual & Fa & Fb & Fc { Fc = Fa f+ Fb; }
+:NEGF Fb, Fc is opcode=0x15 & fpfunc=0x081 & fa=31 & Fb & Fc { Fc = Fb ^ 0x8000000000000000; }
+:SUBF^vaxqual Fa, Fb, Fc is opcode=0x15 & fp_lo=0x01 & vaxqual & Fa & Fb & Fc { Fc = Fa f- Fb; }
+:MULF^vaxqual Fa, Fb, Fc is opcode=0x15 & fp_lo=0x02 & vaxqual & Fa & Fb & Fc { Fc = Fa f* Fb; }
+:DIVF^vaxqual Fa, Fb, Fc is opcode=0x15 & fp_lo=0x03 & vaxqual & Fa & Fb & Fc { Fc = Fa f/ Fb; }
+:ADDG^vaxqual Fa, Fb, Fc is opcode=0x15 & fp_lo=0x20 & vaxqual & Fa & Fb & Fc { Fc = Fa f+ Fb; }
+:NEGG Fb, Fc is opcode=0x15 & fpfunc=0x0a1 & fa=31 & Fb & Fc { Fc = Fb ^ 0x8000000000000000; }
+:SUBG^vaxqual Fa, Fb, Fc is opcode=0x15 & fp_lo=0x21 & vaxqual & Fa & Fb & Fc { Fc = Fa f- Fb; }
+:MULG^vaxqual Fa, Fb, Fc is opcode=0x15 & fp_lo=0x22 & vaxqual & Fa & Fb & Fc { Fc = Fa f* Fb; }
+:DIVG^vaxqual Fa, Fb, Fc is opcode=0x15 & fp_lo=0x23 & vaxqual & Fa & Fb & Fc { Fc = Fa f/ Fb; }
+
+:CMPGEQ^vaxqual Fa, Fb, Fc is opcode=0x15 & fp_lo=0x25 & vaxqual & Fa & Fb & Fc { Fc = zext(Fa f== Fb); }
+:CMPGLT^vaxqual Fa, Fb, Fc is opcode=0x15 & fp_lo=0x26 & vaxqual & Fa & Fb & Fc { Fc = zext(Fa f< Fb); }
+:CMPGLE^vaxqual Fa, Fb, Fc is opcode=0x15 & fp_lo=0x27 & vaxqual & Fa & Fb & Fc { Fc = zext(Fa f<= Fb); }
+
+# VAX conversions (qualified). CVTGQ (to integer) uses its own /V family;
+# the others use the VAX U/SU family. CVTQF/CVTQG only define none and /C.
+define pcodeop cvt_d_to_g;
+define pcodeop cvt_g_to_d;
+define pcodeop cvt_g_to_f;
+define pcodeop cvt_g_to_q;
+define pcodeop cvt_q_to_f;
+define pcodeop cvt_q_to_g;
+:CVTDG^vaxqual  Fb, Fc is opcode=0x15 & fp_lo=0x1e & vaxqual  & fa=31 & Fb & Fc { Fc = cvt_d_to_g(Fb); }
+:CVTGD^vaxqual  Fb, Fc is opcode=0x15 & fp_lo=0x2d & vaxqual  & fa=31 & Fb & Fc { Fc = cvt_g_to_d(Fb); }
+:CVTGF^vaxqual  Fb, Fc is opcode=0x15 & fp_lo=0x2c & vaxqual  & fa=31 & Fb & Fc { Fc = cvt_g_to_f(Fb); }
+:CVTGQ^cvtgqual Fb, Fc is opcode=0x15 & fp_lo=0x2f & cvtgqual & fa=31 & Fb & Fc { Fc = cvt_g_to_q(Fb); }
+:CVTQF^vaxqual  Fb, Fc is opcode=0x15 & fp_lo=0x3c & vaxqual  & fa=31 & Fb & Fc { Fc = cvt_q_to_f(Fb); }
+:CVTQG^vaxqual  Fb, Fc is opcode=0x15 & fp_lo=0x3e & vaxqual  & fa=31 & Fb & Fc { Fc = cvt_q_to_g(Fb); }
+
+# Zero byte i of src when bit i of bits is set. The mask is built without
+# branches so that a constant operand folds to a constant mask in the
+# decompiler.
+macro zap(src, dest, bits) {
+  local mask:8 = (zext(bits[0,1]) * 0x00000000000000ff)
+               | (zext(bits[1,1]) * 0x000000000000ff00)
+               | (zext(bits[2,1]) * 0x0000000000ff0000)
+               | (zext(bits[3,1]) * 0x00000000ff000000)
+               | (zext(bits[4,1]) * 0x000000ff00000000)
+               | (zext(bits[5,1]) * 0x0000ff0000000000)
+               | (zext(bits[6,1]) * 0x00ff000000000000)
+               | (zext(bits[7,1]) * 0xff00000000000000);
+  dest = src & ~mask;
+}
+
+# zero bytes
+:ZAP    Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x30 & Ra & op & Rc_lhs { zap(Ra, Rc_lhs, op); }
+:ZAPNOT Ra, op, Rc_lhs is opcode=0x12 & ofunc=0x31 & Ra & op & Rc_lhs { zap(Ra, Rc_lhs, op^0xff); }
+
+#=========================================================================
+# Floating-Point Instructions
+#=========================================================================
+
+# Memory Format Floating-Point Instructions
+:LDF Fa, disp_regb is opcode=0x20 & Fa & disp_regb { Fa = zext(*:4 disp_regb); }
+:LDG Fa, disp_regb is opcode=0x21 & Fa & disp_regb { Fa = *:8 disp_regb; }
+:LDS Fa, disp_regb is opcode=0x22 & Fa & disp_regb { Fa = zext(*:4 disp_regb); }
+:LDT Fa, disp_regb is opcode=0x23 & Fa & disp_regb { Fa = *:8 disp_regb; }
+
+:STF Fa, disp_regb is opcode=0x24 & Fa & disp_regb { *:4 disp_regb = Fa:4; }
+:STG Fa, disp_regb is opcode=0x25 & Fa & disp_regb { *:8 disp_regb = Fa; }
+:STS Fa, disp_regb is opcode=0x26 & Fa & disp_regb { *:8 disp_regb = Fa; }
+:STT Fa, disp_regb is opcode=0x27 & Fa & disp_regb { *:8 disp_regb = Fa; }
+
+# Branch Format Floating-Point Instructions
+:FB^fcc Fa, disp_pc is bcode=0x3 & fcc & Fa & disp_pc { if (fcc) goto disp_pc; }
+
+#=========================================================================
+# Miscellaneous Instructions
+#=========================================================================
+
+define pcodeop nop;
+define pcodeop hw_mfpr;
+define pcodeop hw_mtpr;
+
+:AMASK op, Rc_lhs is opcode=0x11 & ofunc=0x61 & op & Rc_lhs { Rc_lhs = op; }
+
+# PAL
+define pcodeop halt;
+define pcodeop drain_aborts;
+define pcodeop instruction_memory_barrier;
+:HALT           is opcode=0x00 & pcode=0    { halt(); return [0:8]; }
+:DRAINA         is opcode=0x00 & pcode=2    { drain_aborts(); }
+:IMB            is opcode=0x00 & pcode=0x86 { instruction_memory_barrier(); }
+# 4.1.5 Exceptions Address Register (EXC_ADDR)
+# CALL_PAL exceptions load the EXC_ADDR with the PC of the instruction following the CALL_PAL
+@if defined(21064)
+:CALL_PAL pcode is opcode=0x00 & pcode      { reg:8 = 0x320; ptr:8 = inst_next; *[register]reg = ptr; }
+@endif
+@if defined(21164)
+:CALL_PAL pcode is opcode=0x00 & pcode      { reg:8 = 0x358; ptr:8 = inst_next; *[register]reg = ptr; }
+@endif
+@if defined(21264)
+define pcodeop call_pal;
+:CALL_PAL pcode is opcode=0x00 & pcode      { call_pal(pcode:4); }
+@endif
+@if defined(21364)
+define pcodeop call_pal;
+:CALL_PAL pcode is opcode=0x00 & pcode      { call_pal(pcode:4); }
+@endif
+@if defined(21464)
+define pcodeop call_pal;
+:CALL_PAL pcode is opcode=0x00 & pcode      { call_pal(pcode:4); }
+@endif
+
+# 21064: see EC-Q9ZUC-TE pg 95ff
+@if defined(21064)
+# -> Setting the PAL, ABX, and IBX fields to zero generates a NOP.
+:NOP                                       is opcode=0x19 &                                           paltmp=0 & abx=0 & ibx=0 { nop(); }
+:NOP                                       is opcode=0x1d &                                           paltmp=0 & abx=0 & ibx=0 { nop(); }
+# move from internal processor register
+:HW_MFPR^"/i"  Ra_lhs, Ix              is opcode=0x19 & Ra_lhs &      Ix &        rega=regb & paltmp=0 & abx=0 & ibx=1 { Ra_lhs = Ix; }
+:HW_MFPR^"/a"  Ra_lhs, Ax              is opcode=0x19 & Ra_lhs & Ax &             rega=regb & paltmp=0 & abx=1 & ibx=0 { Ra_lhs = Ax; }
+:HW_MFPR^"/p"  Ra_lhs, Temp            is opcode=0x19 & Ra_lhs &           Temp & rega=regb & paltmp=1 & abx=0 & ibx=0 { Ra_lhs = Temp; }
+# move to internal processor register
+:HW_MTPR^"/i"  Ra, Ix                  is opcode=0x1d & Ra     &      Ix &        rega=regb & paltmp=0 & abx=0 & ibx=1 {          Ix = Ra; }
+:HW_MTPR^"/a"  Ra, Ax                  is opcode=0x1d & Ra     & Ax &             rega=regb & paltmp=0 & abx=1 & ibx=0 { Ax = Ra; }
+:HW_MTPR^"/p"  Ra, Temp                is opcode=0x1d & Ra     &           Temp & rega=regb & paltmp=1 & abx=0 & ibx=0 {                   Temp = Ra; }
+# move to multiple internal processor registers
+:HW_MTPR^"/ai"  Ra, Ax^"+"^Ix          is opcode=0x1d & Ra     & Ax & Ix &        rega=regb & paltmp=0 & abx=1 & ibx=1 { Ax = Ra; Ix = Ra; }
+:HW_MTPR^"/ip"  Ra, Ix^"+"^Temp        is opcode=0x1d & Ra     &      Ix & Temp & rega=regb & paltmp=1 & abx=0 & ibx=1 {          Ix = Ra; Temp = Ra; }
+:HW_MTPR^"/ap"  Ra, Ax^"+"^Temp        is opcode=0x1d & Ra     & Ax &      Temp & rega=regb & paltmp=1 & abx=1 & ibx=0 { Ax = Ra;          Temp = Ra; }
+:HW_MTPR^"/aip" Ra, Ax^"+"^Ix^"+"^Temp is opcode=0x1d & Ra     & Ax & Ix & Temp & rega=regb & paltmp=1 & abx=1 & ibx=1 { Ax = Ra; Ix = Ra; Temp = Ra; }
+:HW_LD^hwmode rega,hwaddr is opcode=0x1b & hwmode & rega & hwaddr { rega = hwaddr; }
+:HW_ST^hwmode rega,hwaddr is opcode=0x1f & hwmode & rega & hwaddr { hwaddr = rega; }
+# offset 0x320 ==  EXC_ADDR
+:HW_REI             is opcode=0x1e & rega=31 & regb=31 & bit15=1 & bit14=0 { reg:8 = 0x320; ptr:8 = *[register]reg; return [ptr]; }
+@else # not 21064
+@if defined(21164)
+# EV5 HW_MFPR/HW_MTPR: IPR selected by 16-bit index; model as pcodeops so
+# dataflow (e.g. r22 = hw_mfpr(<ipr>)) is visible in the decompiler.
+:HW_MFPR rega, ipr is opcode=0x19 & rega & ipr { rega = hw_mfpr(ipr:2); }
+:HW_MTPR rega, ipr is opcode=0x1d & rega & ipr { hw_mtpr(ipr:2, rega); }
+# offset 0x358 == EXC_ADDR; TYP[15:14]: 10=normal, 11=stall
+:HW_REI          is opcode=0x1e & bit15=1 & bit14=0 { reg:8 = 0x358; ptr:8 = *[register]reg; return [ptr]; }
+:HW_REI^"/stall" is opcode=0x1e & bit15=1 & bit14=1 { reg:8 = 0x358; ptr:8 = *[register]reg; return [ptr]; }
+@else # EV6+
+# EV6+ HW_MFPR/HW_MTPR: IPR selected by 8-bit index (bits 15:8); bits 7:0 are
+# scoreboard mask. Model as pcodeops so dataflow is visible in the decompiler.
+:HW_MFPR rega, ipr is opcode=0x19 & rega & ipr { rega = hw_mfpr(ipr:1); }
+:HW_MTPR Rb,   ipr is opcode=0x1d & Rb   & ipr { hw_mtpr(ipr:1, Rb); }
+# EV6+ opcode 0x1e is HW_RET (not HW_REI): target PC comes from RB, not EXC_ADDR.
+# HINT[15:14]: 00=JMP, 01=JSR, 10=RET, 11=COROUTINE; bit[13]=STALL (pipeline only).
+:HW_JMP       (Rb) is opcode=0x1e & Rb & bit15=0 & bit14=0 { goto [Rb]; }
+:HW_JSR       (Rb) is opcode=0x1e & Rb & bit15=0 & bit14=1 { call [Rb]; }
+:HW_RET       (Rb) is opcode=0x1e & Rb & bit15=1 & bit14=0 { return [Rb]; }
+:HW_COROUTINE (Rb) is opcode=0x1e & Rb & bit15=1 & bit14=1 { call [Rb]; }
+@endif
+@if defined(21164)
+# EV5 HW_LD/HW_ST: Rb + signed 10-bit displacement; mode flags in bits 15:10
+@else
+# EV6+ HW_LD/HW_ST: Rb + signed 12-bit displacement; mode in bits 15:12
+@endif
+hwaddr_ev: hwdisp(Rb) is hwdisp & Rb { d:2 = hwdisp; local ptr = Rb + sext(d); export *[ram]:8 ptr; }
+:HW_LD rega, hwaddr_ev is opcode=0x1b & rega & hwaddr_ev { rega = hwaddr_ev; }
+:HW_ST rega, hwaddr_ev is opcode=0x1f & rega & hwaddr_ev { hwaddr_ev = rega; }
+@endif
+
+# cache hints
+define pcodeop evict_cache_block;
+define pcodeop exception_barrier;
+define pcodeop fetch;
+define pcodeop fetch_m;
+:ECB    (Rb) is opcode=0x18 & mfunc=0xe800 & Rb { evict_cache_block(Rb); }
+:EXCB        is opcode=0x18 & mfunc=0x0400       { exception_barrier(); }
+:FETCH   (Rb) is opcode=0x18 & mfunc=0x8000 & Rb { fetch(Rb); }
+:FETCH_M (Rb) is opcode=0x18 & mfunc=0xa000 & Rb { fetch_m(Rb); }
+
+# processor family
+@if defined(21064)
+:IMPLVER Rc_lhs is opcode=0x11 & ofunc=0x6c & rega=31 & Rc_lhs { Rc_lhs = 0; }
+@endif
+@if defined(21164)
+:IMPLVER Rc_lhs is opcode=0x11 & ofunc=0x6c & rega=31 & Rc_lhs { Rc_lhs = 1; }
+@endif
+@if defined(21264)
+:IMPLVER Rc_lhs is opcode=0x11 & ofunc=0x6c & rega=31 & Rc_lhs { Rc_lhs = 2; }
+@endif
+@if defined(21364)
+:IMPLVER Rc_lhs is opcode=0x11 & ofunc=0x6c & rega=31 & Rc_lhs { Rc_lhs = 3; }
+@endif
+@if defined(21464)
+:IMPLVER Rc_lhs is opcode=0x11 & ofunc=0x6c & rega=31 & Rc_lhs { Rc_lhs = 4; }
+@endif
+
+# memory barrier
+define pcodeop barrier;
+define pcodeop write_barrier;
+define pcodeop trap_barrier;
+:MB   is opcode=0x18 & mfunc=0x4000 { barrier(); }
+:WMB  is opcode=0x18 & mfunc=0x4400 { write_barrier(); }
+:TRAPB is opcode=0x18 & mfunc=0x0000 { trap_barrier(); }
+
+# get cycle counter
+define pcodeop cycle_counter;
+:RPCC Ra is opcode=0x18 & mfunc=0xc000 & Ra { Ra = cycle_counter(); }
+
+# write hint
+define pcodeop write_hint_64;
+define pcodeop write_hint_64_evict_next;
+:WH64   (Rb) is opcode=0x18 & mfunc=0xf800 & Rb { write_hint_64(Rb); }
+:WH64EN (Rb) is opcode=0x18 & mfunc=0xfc00 & Rb { write_hint_64_evict_next(Rb); }
+
+# VAX compatibility instructions
+:RC Ra is opcode=0x18 & mfunc=0xe000 & Ra { nop(); }
+:RS Ra is opcode=0x18 & mfunc=0xf000 & Ra { nop(); }
+
+# Opcodes reserved to Digital
+@if defined(21064)
+:OPC01 is opcode=0x01 unimpl
+:OPC02 is opcode=0x02 unimpl
+:OPC03 is opcode=0x03 unimpl
+:OPC04 is opcode=0x04 unimpl
+:OPC05 is opcode=0x05 unimpl
+:OPC06 is opcode=0x06 unimpl
+:OPC07 is opcode=0x07 unimpl
+:OPC14 is opcode=0x14 unimpl
+@endif

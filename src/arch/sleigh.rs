@@ -381,6 +381,33 @@ mod tests {
             ),
             // V850: jmp [lp]
             ("V850:LE:32:default", &[0x7f, 0x00][..], "jmp"),
+            // Alpha (third-party spec): ret zero,(ra),1
+            ("21264:LE:64:unix", &[0x01, 0x80, 0xfa, 0x6b][..], "RET"),
+            // ... and its branches: `loc`, a register, set by a
+            // disassembly action. br at,-0x24
+            (
+                "21264:LE:64:unix",
+                &[0xf7, 0xff, 0x9f, 0xc3][..],
+                "BR at, 0xfe0",
+            ),
+            // z/Architecture (generated from LLVM): stmg %r6,%r15,48(%r15)
+            (
+                "s390:BE:64:default",
+                &[0xeb, 0x6f, 0xf0, 0x30, 0x00, 0x24][..],
+                "stmg %r6,%r15,0x30(%r15)",
+            ),
+            // vgef: a vector index register in the address
+            (
+                "s390:BE:64:default",
+                &[0xe7, 0x12, 0x23, 0x45, 0x00, 0x13][..],
+                "vgef %v1,0x345(%v2,%r2),0x0",
+            ),
+            // An unknown opcode still has the length its top bits say.
+            (
+                "s390:BE:32:default",
+                &[0xe7, 0x12, 0x23, 0x45, 0x00, 0xff][..],
+                ".byte 0xe7, 0x12",
+            ),
         ] {
             let lang = language(id).unwrap_or_else(|e| panic!("{id}: {e}"));
             let (len, text) = lang

@@ -97,13 +97,13 @@ pub(crate) fn handle_macro(p: &mut Parser, kind: MacroKind) -> Result<(), Error>
             p.state.enabled_stack.push(state);
         }
         MacroKind::IfDef => {
-            let ident = p.parse()?;
+            let ident = macro_name(p)?;
             p.expect(TokenKind::Line)?;
             let state = BranchState::from_cond(p.state.definitions.contains_key(&ident));
             p.state.enabled_stack.push(state);
         }
         MacroKind::IfNotDef => {
-            let ident = p.parse()?;
+            let ident = macro_name(p)?;
             p.expect(TokenKind::Line)?;
             let state = BranchState::from_cond(!p.state.definitions.contains_key(&ident));
             p.state.enabled_stack.push(state);
@@ -130,7 +130,7 @@ pub(crate) fn handle_macro(p: &mut Parser, kind: MacroKind) -> Result<(), Error>
             p.include_file(file_name)?;
         }
         MacroKind::Define => {
-            let ident = p.parse()?;
+            let ident = macro_name(p)?;
 
             let token = p.peek();
             let value = match token.kind {
@@ -146,7 +146,7 @@ pub(crate) fn handle_macro(p: &mut Parser, kind: MacroKind) -> Result<(), Error>
             define(p, ident, value);
         }
         MacroKind::Undef => {
-            let ident = p.parse()?;
+            let ident = macro_name(p)?;
             p.expect(TokenKind::Line)?;
             p.state.definitions.remove(&ident);
         }
@@ -173,6 +173,15 @@ pub(crate) fn define(p: &mut Parser, ident: ast::Ident, content: impl Into<Strin
     let name = format!("$({})", p.interner.get(ident.0));
     let src_id = p.load_content(name, content.into());
     p.state.definitions.insert(ident, src_id);
+}
+
+// univdreams: a preprocessor symbol may be all digits (the DEC Alpha
+// specs `@define 21264 ""` and test `defined(21264)`), as Ghidra allows.
+fn macro_name(p: &mut Parser) -> Result<ast::Ident, Error> {
+    match p.bump_if(TokenKind::Number)? {
+        Some(token) => Ok(ast::Ident(p.intern_token(token))),
+        None => p.parse(),
+    }
 }
 
 /// Looks up a symbol in the preprocessor definition table, returning an error if the symbol is
@@ -256,7 +265,7 @@ fn parse_macro_expr(p: &mut Parser) -> Result<MacroExpr, Error> {
         TokenKind::Defined => {
             let _ = p.next();
             p.expect(TokenKind::LeftParen)?;
-            let ident = p.parse()?;
+            let ident = macro_name(p)?;
             p.expect(TokenKind::RightParen)?;
             MacroExpr::Defined(ident)
         }

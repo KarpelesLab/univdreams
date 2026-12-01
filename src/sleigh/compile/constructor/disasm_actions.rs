@@ -60,9 +60,12 @@ pub(crate) fn resolve(
 
                     // An expression that sets a disassembly constant.
                     // @todo: check which symbol types are allowed to be shadowed.
+                    // univdreams: a register's name is shadowed too (the
+                    // DEC Alpha spec's `disp_pc: loc is bdisp [ loc = … ]`,
+                    // `loc` being a register).
                     Err(_)
                     | Ok(Symbol {
-                        kind: SymbolKind::TokenField,
+                        kind: SymbolKind::TokenField | SymbolKind::Register,
                         ..
                     }) => {
                         let field_id = scope.add_field(*ident, Field::i64())?;

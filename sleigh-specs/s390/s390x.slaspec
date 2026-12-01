@@ -1,0 +1,12 @@
+# IBM z/Architecture: 64-bit addresses.
+
+define endian=big;
+define alignment=2;
+
+define space ram type=ram_space size=8 default;
+define space register type=register_space size=4;
+
+# The PSW's instruction address.
+define register offset=0x0 size=8 [ PSWA ];
+
+@include "s390.sinc"

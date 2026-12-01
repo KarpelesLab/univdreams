@@ -23,6 +23,10 @@ pub fn elf_language(machine: u16, is_64: bool, big_endian: bool) -> Option<&'sta
     let e = |be: &'static str, le: &'static str| if big_endian { be } else { le };
     Some(match (machine, is_64) {
         (2 | 18, _) => "sparc:BE:32:default",
+        // EM_ALPHA: the official 41 and the 0x9026 every toolchain uses.
+        (41 | 0x9026, _) => "21264:LE:64:unix",
+        (22, false) => "s390:BE:32:default",
+        (22, true) => "s390:BE:64:default",
         (15, false) => "pa-risc:BE:32:default",
         (164, _) => "Hexagon:LE:32:default",
         (43, _) => "sparc:BE:64:default",
@@ -122,6 +126,9 @@ pub fn named_language(arch: &str) -> Option<&str> {
         "pic18" => "PIC-18:LE:24:PIC-18",
         "hcs12x" => "HCS-12X:BE:24:default",
         "6805" => "6805:BE:16:default",
+        "alpha" | "axp" | "alpha64" => "21264:LE:64:unix",
+        "s390" | "s390_31" => "s390:BE:32:default",
+        "s390x" | "zarch" | "systemz" => "s390:BE:64:default",
         _ => return None,
     })
 }
@@ -329,7 +336,8 @@ mod tests {
         assert_eq!(elf_language(50, true, false), None);
         assert_eq!(named_language("mipsel"), Some("MIPS:LE:32:default"));
         assert_eq!(named_language("ARM:BE:32:v7"), Some("ARM:BE:32:v7"));
-        assert_eq!(named_language("alpha"), None);
+        assert_eq!(named_language("alpha"), Some("21264:LE:64:unix"));
+        assert_eq!(elf_language(0x9026, true, false), Some("21264:LE:64:unix"));
     }
 
     #[cfg(feature = "sleigh")]

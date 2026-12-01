@@ -68,6 +68,8 @@ pub const ELF_MACHINES: &[(u16, &str)] = &[
 /// The `arch` name for an ELF `e_machine` value.
 #[must_use]
 pub fn elf_machine_name(e_machine: u16) -> Option<&'static str> {
+    // Alpha toolchains use the unofficial 0x9026, not EM_ALPHA (41).
+    let e_machine = if e_machine == 0x9026 { 41 } else { e_machine };
     ELF_MACHINES
         .iter()
         .find(|(m, _)| *m == e_machine)
@@ -161,6 +163,7 @@ mod tests {
             }
         }
         assert_eq!(elf_machine_name(164), Some("hexagon"));
+        assert_eq!(elf_machine_name(0x9026), Some("alpha"));
         assert_eq!(elf_machine_name(0xfffe), None);
     }
 
@@ -172,6 +175,8 @@ mod tests {
         assert!(factory(Some("ARM:LE:32:v8"), None).is_some());
         assert!(factory(None, Some(40)).is_some());
         assert!(factory(Some("hexagn"), None).is_none());
+        assert!(factory(Some("s390x"), None).is_some());
+        assert!(factory(Some("MIPS:LE:32:default"), None).is_some());
         assert!(factory(None, Some(0xfffe)).is_none());
     }
 }
