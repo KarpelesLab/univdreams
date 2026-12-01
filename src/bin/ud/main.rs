@@ -1158,6 +1158,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 .with_context(|| format!("read {}", input.display()))?;
             let ast = univdreams::translate::compile::parse(&text)
                 .with_context(|| format!("parse {}", input.display()))?;
+            // The AST owns its strings: the text can go before lowering.
+            drop(text);
             let format = ast
                 .module
                 .fields
@@ -5587,10 +5589,10 @@ fn verified_elf_source(
     bytes: &[u8],
     input: &Path,
 ) -> anyhow::Result<String> {
-    let verified = univdreams::translate::decompile::decompile_verified(elf, bytes)
+    let verified = univdreams::translate::decompile::decompile_verified_source(elf, bytes)
         .with_context(|| format!("decompile {}", input.display()))?;
     warn_kept_as_bytes(input, verified.opaque.as_deref(), &verified.raw_functions);
-    Ok(univdreams::ast::emit(&verified.ast))
+    Ok(verified.text)
 }
 
 /// Report what a verified decompile kept as bytes.

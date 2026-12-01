@@ -1182,6 +1182,59 @@ pub struct Verified {
     pub opaque: Option<String>,
 }
 
+/// [`Verified`], as source text.
+#[derive(Debug)]
+pub struct VerifiedSource {
+    pub text: String,
+    /// As [`Verified::raw_functions`].
+    pub raw_functions: Vec<(u64, String)>,
+    /// As [`Verified::opaque`].
+    pub opaque: Option<String>,
+}
+
+/// [`decompile_verified`]'s result as source text, which is what `ud
+/// decompile` writes.
+///
+/// Code without a lifter (SLEIGH listings, millions of lines in a
+/// large image) is checked from the text it was printed to, its AST
+/// dropped first, so the AST, its text and the parsed copy aren't all
+/// held at once.
+pub fn decompile_verified_source(elf: &Elf64File, bytes: &[u8]) -> Result<VerifiedSource> {
+    if !matches!(arch_of(elf), Arch::Opaque) {
+        let v = decompile_verified(elf, bytes)?;
+        return Ok(VerifiedSource {
+            text: crate::ast::emit(&v.ast),
+            raw_functions: v.raw_functions,
+            opaque: v.opaque,
+        });
+    }
+    let text = crate::ast::emit(&decompile(elf)?);
+    let reason = match rebuild_text(elf, &FunctionMap::default(), &text) {
+        Rebuilt::Bytes(rebuilt) if rebuilt == bytes => {
+            return Ok(VerifiedSource {
+                text,
+                raw_functions: Vec::new(),
+                opaque: None,
+            });
+        }
+        Rebuilt::Bytes(_) => "differs".to_string(),
+        Rebuilt::Failed { reason, .. } => reason,
+    };
+    drop(text);
+    let opaque = decompile_with(
+        elf,
+        &Options {
+            opaque: true,
+            ..Options::default()
+        },
+    )?;
+    Ok(VerifiedSource {
+        text: crate::ast::emit(&opaque),
+        raw_functions: Vec::new(),
+        opaque: Some(reason),
+    })
+}
+
 /// Decompile `elf`, whose file is `bytes`, so the result compiles back
 /// to exactly `bytes`. A function whose source doesn't is kept as
 /// `@raw` and listed in [`Verified::raw_functions`]; if the difference
@@ -1279,9 +1332,13 @@ enum Rebuilt {
 /// Functions are checked one by one first, so every function at fault
 /// is found in one pass rather than one failed compile at a time.
 fn rebuild(elf: &Elf64File, map: &FunctionMap, ast: &UdFile) -> Rebuilt {
+    rebuild_text(elf, map, &crate::ast::emit(ast))
+}
+
+/// [`rebuild`] from the source text.
+fn rebuild_text(elf: &Elf64File, map: &FunctionMap, text: &str) -> Rebuilt {
     use crate::translate::compile::{ElfLowerError, LowerError};
-    let text = crate::ast::emit(ast);
-    let parsed = match crate::translate::compile::parse(&text) {
+    let parsed = match crate::translate::compile::parse(text) {
         Ok(parsed) => parsed,
         Err(e) => {
             return Rebuilt::Failed {

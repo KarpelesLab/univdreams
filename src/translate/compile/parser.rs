@@ -5,7 +5,7 @@
 
 use crate::ast::{Field, FnDecl, Item, Module, Param, Signature, Stmt, Type, UdFile, Value};
 
-use crate::translate::compile::lexer::{LexError, Token, TokenKind, tokenize};
+use crate::translate::compile::lexer::{LexError, Token, TokenKind, tokenize_compact};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -39,13 +39,13 @@ fn open_at(open: &[(u32, u32)]) -> String {
 
 /// Parse `input` into an AST. Returns the first error encountered.
 pub fn parse(input: &str) -> Result<UdFile, ParseError> {
-    let tokens = tokenize(input)?;
-    let mut p = Parser::new(input.to_string(), tokens);
+    let tokens = tokenize_compact(input)?;
+    let mut p = Parser::new(input, tokens);
     p.parse_file()
 }
 
-struct Parser {
-    src: String,
+struct Parser<'a> {
+    src: &'a str,
     tokens: Vec<Token>,
     pos: usize,
     /// Bit width captured from `@module.bits` once the module
@@ -63,8 +63,8 @@ struct Parser {
     open_stmts: Vec<usize>,
 }
 
-impl Parser {
-    fn new(src: String, tokens: Vec<Token>) -> Self {
+impl<'a> Parser<'a> {
+    fn new(src: &'a str, tokens: Vec<Token>) -> Self {
         Self {
             src,
             tokens,
@@ -85,6 +85,17 @@ impl Parser {
             self.pos += 1;
         }
         tok
+    }
+
+    /// The `@asm("text", [bytes])` statement the lexer made one token
+    /// ([`TokenKind::Asm`]) at the cursor, moved out of it.
+    fn take_asm(&mut self) -> Option<Stmt> {
+        let TokenKind::Asm(asm) = &mut self.tokens[self.pos].kind else {
+            return None;
+        };
+        let (text, bytes) = std::mem::take(&mut **asm);
+        self.bump();
+        Some(Stmt::Asm { text, bytes })
     }
 
     fn eat_kind(&mut self, kind: &TokenKind) -> bool {
@@ -271,6 +282,12 @@ impl Parser {
     fn parse_byte_list(&mut self) -> Result<Vec<u8>, ParseError> {
         let bracket = self.peek().clone();
         self.expect(&TokenKind::LBracket, "`[` to open byte list")?;
+        if let TokenKind::Bytes(bytes) = &self.peek().kind {
+            let out = bytes.clone();
+            self.pos += 1;
+            self.expect(&TokenKind::RBracket, "`]` to close byte list")?;
+            return Ok(out);
+        }
         let mut out = Vec::new();
         if self.peek().kind != TokenKind::RBracket {
             loop {
@@ -432,7 +449,10 @@ impl Parser {
             TokenKind::LBracket => {
                 self.bump();
                 let mut items = Vec::new();
-                if self.peek().kind != TokenKind::RBracket {
+                if let TokenKind::Bytes(bytes) = &self.peek().kind {
+                    items = bytes.iter().map(|&b| Value::Int(b.into())).collect();
+                    self.pos += 1;
+                } else if self.peek().kind != TokenKind::RBracket {
                     items.push(self.parse_value()?);
                     while self.eat_kind(&TokenKind::Comma) {
                         if self.peek().kind == TokenKind::RBracket {
@@ -753,6 +773,11 @@ impl Parser {
                 TokenKind::RBrace => break,
                 TokenKind::Eof => return Err(self.eof()),
                 _ => self.open_stmts.push(self.pos),
+            }
+            if let Some(stmt) = self.take_asm() {
+                body.push(stmt);
+                self.open_stmts.pop();
+                continue;
             }
             match self.peek().kind.clone() {
                 TokenKind::RBrace => break,
@@ -1775,6 +1800,9 @@ impl Parser {
     }
 
     fn parse_stmt_list_one_inner(&mut self) -> Result<Stmt, ParseError> {
+        if let Some(stmt) = self.take_asm() {
+            return Ok(stmt);
+        }
         match self.peek().kind.clone() {
             TokenKind::Eof => Err(self.eof()),
             TokenKind::Comment(text) => {
@@ -2410,6 +2438,9 @@ fn is_byte_list_block(tokens: &[Token], lbracket_idx: usize) -> bool {
     if matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::RBracket)) {
         return true;
     }
+    if matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::Bytes(_))) {
+        return true;
+    }
     loop {
         match tokens.get(i).map(|t| &t.kind) {
             Some(TokenKind::Int(_)) => i += 1,
@@ -2527,7 +2558,7 @@ fn epilogue_to_codec(e: &crate::ast::EpilogueParams) -> crate::arch::x86::Struct
     }
 }
 
-impl Parser {
+impl Parser<'_> {
     /// Parse the trailing `, saves: [...], frame, sub: 0xN, …`
     /// portion of a structured `@prologue` directive. The caller
     /// has already consumed the kind string and the comma after.
@@ -2717,6 +2748,8 @@ fn describe(kind: &TokenKind) -> String {
         TokenKind::Int(n) => format!("integer 0x{n:x}"),
         TokenKind::BigInt(t) => format!("integer {t} (wider than 64 bits)"),
         TokenKind::Comment(_) => "a comment".into(),
+        TokenKind::Bytes(_) => "a list of bytes".into(),
+        TokenKind::Asm(_) => "an `@asm` statement".into(),
         TokenKind::Eof => "end of input".into(),
     }
 }

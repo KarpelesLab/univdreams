@@ -102,6 +102,17 @@ pub enum TokenKind {
     /// A `// …` line comment, with the leading `//` and any leading
     /// whitespace inside stripped — `// hello` becomes `Comment("hello")`.
     Comment(String),
+    /// The inside of a byte list: two or more integers of at most
+    /// `0xff`, separated by `,`, between a `[` and its `]` (both kept
+    /// as their own tokens). Only [`tokenize_compact`] makes these: a
+    /// large image's source holds millions of such integers, and one
+    /// token each would cost far more memory than the text.
+    Bytes(Vec<u8>),
+    /// A whole `@asm("text", [bytes])` statement: its text (unescaped)
+    /// and bytes. Only [`tokenize_compact`] makes these, for the same
+    /// reason as [`TokenKind::Bytes`]: a disassembled image is millions
+    /// of them, nine tokens each otherwise.
+    Asm(Box<(String, Vec<u8>)>),
     /// End of input.
     Eof,
 }
@@ -153,6 +164,125 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
     }
 }
 
+/// [`tokenize`], with the inside of each `[…]` that holds only two or
+/// more byte-sized integers (and an optional trailing `,`) as one
+/// [`TokenKind::Bytes`] token, and each `@asm("text", [bytes])` as one
+/// [`TokenKind::Asm`].
+pub fn tokenize_compact(input: &str) -> Result<Vec<Token>, LexError> {
+    let mut lexer = Lexer::new(input);
+    let mut out = Vec::new();
+    // After a `[`: the lexer there, to lex the list again as plain
+    // tokens if it doesn't fold (keeping its tokens meanwhile would
+    // cost what folding saves); how many tokens it has had; the first
+    // one and where the last ended; its bytes.
+    let mut run: Option<Lexer> = None;
+    let mut run_len = 0usize;
+    let mut first: Option<Token> = None;
+    let mut run_end = 0usize;
+    let mut bytes: Vec<u8> = Vec::new();
+    loop {
+        let tok = lexer.next_token()?;
+        if let Some(at) = run.take() {
+            // Ints and commas alternate: an even count expects an int.
+            let expects_int = run_len.is_multiple_of(2);
+            let more = match &tok.kind {
+                TokenKind::Int(n) if expects_int && *n <= 0xff => {
+                    bytes.push(*n as u8);
+                    true
+                }
+                TokenKind::Comma => !expects_int,
+                _ => false,
+            };
+            if more {
+                if first.is_none() {
+                    first = Some(tok.clone());
+                }
+                run_len += 1;
+                run_end = tok.end;
+                run = Some(at);
+                continue;
+            }
+            let fold = tok.kind == TokenKind::RBracket && bytes.len() >= 2;
+            let first = first.take();
+            if fold && let Some(first) = first {
+                out.push(Token {
+                    kind: TokenKind::Bytes(std::mem::take(&mut bytes)),
+                    end: run_end,
+                    ..first
+                });
+            } else {
+                // Lex the list again token by token, then what ended it.
+                bytes.clear();
+                lexer = at;
+                for _ in 0..run_len {
+                    out.push(lexer.next_token()?);
+                }
+                run_len = 0;
+                continue;
+            }
+            run_len = 0;
+        }
+        if tok.kind == TokenKind::At
+            && let Some((asm, end, rest)) = pinned_asm(&lexer)
+        {
+            out.push(Token {
+                kind: TokenKind::Asm(Box::new(asm)),
+                end,
+                ..tok
+            });
+            lexer = rest;
+            continue;
+        }
+        let kind_is_eof = tok.kind == TokenKind::Eof;
+        if tok.kind == TokenKind::LBracket {
+            run = Some(lexer.clone());
+        }
+        out.push(tok);
+        if kind_is_eof {
+            return Ok(out);
+        }
+    }
+}
+
+/// After an `@`: `asm("text", [bytes])`, its text and bytes, where it
+/// ends, and the lexer past it. `None` if what follows is anything
+/// else (or doesn't lex), which is then lexed as usual.
+fn pinned_asm<'a>(lexer: &Lexer<'a>) -> Option<((String, Vec<u8>), usize, Lexer<'a>)> {
+    let mut l = lexer.clone();
+    let mut next = || l.next_token().ok();
+    if !matches!(next()?.kind, TokenKind::Ident(name) if name == "asm") {
+        return None;
+    }
+    if next()?.kind != TokenKind::LParen {
+        return None;
+    }
+    let TokenKind::String(text) = next()?.kind else {
+        return None;
+    };
+    if next()?.kind != TokenKind::Comma || next()?.kind != TokenKind::LBracket {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    loop {
+        match next()?.kind {
+            TokenKind::Int(n) => bytes.push(u8::try_from(n).ok()?),
+            TokenKind::RBracket if bytes.is_empty() => break,
+            _ => return None,
+        }
+        match next()?.kind {
+            TokenKind::Comma => {}
+            TokenKind::RBracket => break,
+            _ => return None,
+        }
+    }
+    let close = next()?;
+    if close.kind != TokenKind::RParen {
+        return None;
+    }
+    Some(((text, bytes), close.end, l))
+}
+
+#[derive(Clone)]
 struct Lexer<'a> {
     src: &'a str,
     iter: Peekable<CharIndices<'a>>,
@@ -557,6 +687,69 @@ mod tests {
                 TokenKind::Eof,
             ]
         );
+    }
+
+    #[test]
+    fn compact_tokens_fold_byte_lists_and_pinned_asm() {
+        use TokenKind::{Eof, Ident, LBracket, RBracket};
+        let kinds = |s: &str| -> Vec<TokenKind> {
+            tokenize_compact(s)
+                .unwrap()
+                .into_iter()
+                .map(|t| t.kind)
+                .collect()
+        };
+        // Two or more bytes fold, a trailing comma included.
+        assert_eq!(
+            kinds("x [0x1, 2,] y"),
+            [
+                Ident("x".into()),
+                LBracket,
+                TokenKind::Bytes(vec![1, 2]),
+                RBracket,
+                Ident("y".into()),
+                Eof
+            ]
+        );
+        // Anything else is lexed as `tokenize` lexes it.
+        for s in [
+            "[0x10]",
+            "[0x1, 0x100]",
+            "[0x1, 0x2 + r1]",
+            "[r6 + 0x60] = r8",
+            "[0x1, 0x2",
+            "[[0x1, 0x2], 3]",
+            "@asm(\"nop\")",
+            "@asm(\"nop\", [0x90,])",
+            "@asm(\"nop\", [0x90], x)",
+        ] {
+            let compact = kinds(s);
+            if s.starts_with("[[") {
+                assert_eq!(compact[2], TokenKind::Bytes(vec![1, 2]), "{s}");
+                continue;
+            }
+            assert_eq!(
+                compact,
+                tokenize(s)
+                    .unwrap()
+                    .into_iter()
+                    .map(|t| t.kind)
+                    .collect::<Vec<_>>(),
+                "{s}"
+            );
+        }
+        // A pinned `@asm` is one token spanning the statement.
+        let src = "@asm(\"a \\\"b\\\"\", [0x90]) @asm(\"c\", [])";
+        let toks = tokenize_compact(src).unwrap();
+        assert_eq!(
+            toks[0].kind,
+            TokenKind::Asm(Box::new(("a \"b\"".into(), vec![0x90])))
+        );
+        assert_eq!(
+            &src[toks[0].start..toks[0].end],
+            "@asm(\"a \\\"b\\\"\", [0x90])"
+        );
+        assert_eq!(toks[1].kind, TokenKind::Asm(Box::new(("c".into(), vec![]))));
     }
 
     #[test]
