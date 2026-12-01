@@ -82,6 +82,7 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
         || looks_like_uefi(bytes)
         || crate::format::fmap::find(bytes).is_some()
         || bytes.starts_with(crate::format::cbfs::MAGIC)
+        || bytes.starts_with(&crate::format::zip::LOCAL_SIG)
         || crate::format::optionrom::images(bytes).is_some()
 }
 
@@ -207,6 +208,7 @@ const FORMATS: &[(&str, ParseFn)] = &[
     ("uefi_capsule", uefi::capsule),
     ("uefi_fv", uefi::volume),
     ("cbfs", cbfs::cbfs),
+    ("zip", archive::zip),
     ("pci_rom", firmware::pci_rom),
     ("gzip", gzip),
     ("uimage", uimage),

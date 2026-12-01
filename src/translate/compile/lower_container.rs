@@ -77,6 +77,7 @@ pub const FORMATS: &[&str] = &[
     "uf2",
     "lzma",
     "cbfs",
+    "zip",
     "pci_rom",
 ];
 
@@ -117,6 +118,7 @@ pub fn lower_any(file: &UdFile) -> Result<Vec<u8>> {
         "uf2" => firmware::lower_uf2(file),
         "lzma" => firmware::lower_lzma(file),
         "cbfs" => cbfs::lower_cbfs(file),
+        "zip" => archive::lower_zip(file),
         "pci_rom" => firmware::lower_pci_rom(file),
         other => Err(ContainerLowerError::UnknownFormat(other.to_string())),
     }

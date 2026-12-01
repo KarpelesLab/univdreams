@@ -778,3 +778,130 @@ fn option_rom_images() {
     }
     assert!(!out.contains("stream:"), "{out}");
 }
+
+/// A ZIP entry: name, method, flags, payload, stored data, whether a
+/// data descriptor follows.
+type ZipEntry<'a> = (&'a str, u16, u16, &'a [u8], Vec<u8>, bool);
+
+/// A ZIP archive of `entries`, with an archive comment.
+fn zip_archive(entries: &[ZipEntry], comment: &[u8]) -> Vec<u8> {
+    use univdreams::format::gzip::crc32;
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, method, flags, payload, data, desc) in entries {
+        let crc = crc32(payload);
+        let sizes = [
+            crc,
+            u32::try_from(data.len()).unwrap(),
+            u32::try_from(payload.len()).unwrap(),
+        ];
+        let offset = u32::try_from(out.len()).unwrap();
+        let head = |sig: &[u8], zero: bool| {
+            let mut h = sig.to_vec();
+            for v in [20u16, *flags, *method, 0x6000, 0x5821] {
+                h.extend(v.to_le_bytes());
+            }
+            for v in sizes {
+                h.extend((if zero { 0 } else { v }).to_le_bytes());
+            }
+            h
+        };
+        out.extend(head(b"PK\x03\x04", *desc));
+        out.extend(u16::try_from(name.len()).unwrap().to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend(name.as_bytes());
+        out.extend(data);
+        if *desc {
+            out.extend(b"PK\x07\x08");
+            for v in sizes {
+                out.extend(v.to_le_bytes());
+            }
+        }
+        let mut c = b"PK\x01\x02".to_vec();
+        c.extend(0x031Eu16.to_le_bytes());
+        c.extend(&head(b"", false));
+        c.extend(u16::try_from(name.len()).unwrap().to_le_bytes());
+        c.extend([0, 0, 0, 0, 0, 0, 0, 0]);
+        c.extend(0x81A4_0000u32.to_le_bytes());
+        c.extend(offset.to_le_bytes());
+        c.extend(name.as_bytes());
+        central.extend(c);
+    }
+    let cd = u32::try_from(out.len()).unwrap();
+    out.extend(&central);
+    out.extend(b"PK\x05\x06\0\0\0\0");
+    let n = u16::try_from(entries.len()).unwrap();
+    out.extend(n.to_le_bytes());
+    out.extend(n.to_le_bytes());
+    out.extend(u32::try_from(central.len()).unwrap().to_le_bytes());
+    out.extend(cd.to_le_bytes());
+    out.extend(u16::try_from(comment.len()).unwrap().to_le_bytes());
+    out.extend(comment);
+    out
+}
+
+/// ZIP: stored and deflated entries, data descriptors, the deflate
+/// streams re-made by the zlib and GNU gzip ports or kept; an edited
+/// entry is deflated afresh.
+#[test]
+fn zip_entries_and_streams() {
+    use univdreams::format::gzip::{Deflater, deflate_stored};
+    let text = b"univdreams zip entry, univdreams zip entry, again and again\n".repeat(20);
+    let other = b"a second member, compressed at maximum\n".repeat(30);
+    let entries: Vec<ZipEntry> = vec![
+        (
+            "stored.txt",
+            0,
+            0,
+            b"stored as is",
+            b"stored as is".to_vec(),
+            false,
+        ),
+        (
+            "zlib.txt",
+            8,
+            8,
+            &text,
+            Deflater::Zlib(6).deflate(&text),
+            true,
+        ),
+        (
+            "max.txt",
+            8,
+            2,
+            &other,
+            Deflater::Gnu(9).deflate(&other),
+            false,
+        ),
+        ("foreign.txt", 8, 0, &text, deflate_stored(&text), false),
+    ];
+    let archive = zip_archive(&entries, b"made for a test");
+    let ast = round_trip(&archive, "zip", None);
+    let out = univdreams::ast::emit(&ast);
+    for want in [
+        "name: \"zlib.txt\"",
+        "level: 0x6",
+        "deflate: \"zlib\"",
+        "level: 0x9",
+        "local_sizes: 0x0",
+        "descriptor: 0x1",
+        "stream: \"foreign.txt.stream\"",
+        "comment: \"made for a test\"",
+    ] {
+        assert!(out.contains(want), "{want} missing:\n{out}");
+    }
+    assert!(!out.contains("crc"), "{out}");
+    // Edit the zlib member: deflated afresh, CRCs and sizes follow.
+    // "univd" in the zlib member's bytes, the first place they show.
+    let edited = out.replacen(
+        "0x75, 0x6e, 0x69, 0x76, 0x64",
+        "0x55, 0x4e, 0x49, 0x56, 0x44",
+        1,
+    );
+    assert_ne!(edited, out);
+    let rebuilt = lower_any(&parse(&edited).unwrap()).unwrap();
+    let again = univdreams::ast::emit(&decompile_container(&rebuilt, None).unwrap());
+    assert!(again.contains("0x55, 0x4e, 0x49, 0x56, 0x44"), "{again}");
+    assert!(again.contains("level: 0x6"), "{again}");
+    assert!(!again.contains("crc"), "{again}");
+}
