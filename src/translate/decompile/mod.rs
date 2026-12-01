@@ -62,7 +62,9 @@ mod x86_round_trip_tests;
 pub use container::decompile_container;
 pub use data_lookup::DataLookup;
 pub use evm::{decompile_evm, decompile_evm_to_text};
-pub use macho::{decompile_macho, decompile_macho_to_text};
+pub use macho::{
+    VerifiedMacho, decompile_macho, decompile_macho_to_text, decompile_macho_verified,
+};
 pub use ne::{decompile_ne, decompile_ne_to_text};
 pub use pe::{VerifiedPe, decompile_pe, decompile_pe_to_text, decompile_pe_verified};
 pub use raw::{

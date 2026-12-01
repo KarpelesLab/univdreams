@@ -1101,9 +1101,32 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     }
                 }
             } else if univdreams::format::macho::is_macho64(&bytes) {
-                let macho = univdreams::format::macho::MachoFile::parse(&bytes)
-                    .with_context(|| format!("parse {} as Mach-O", input.display()))?;
-                univdreams::translate::decompile::decompile_macho_to_text(&macho)
+                match univdreams::format::macho::MachoFile::parse(&bytes) {
+                    Err(e) => {
+                        eprintln!(
+                            "warning: {}: not a well-formed Mach-O ({e}); kept as raw bytes",
+                            input.display()
+                        );
+                        univdreams::translate::decompile::decompile_raw_opaque_to_text(
+                            &bytes,
+                            given.unwrap_or("unknown"),
+                            load_addr.unwrap_or(0),
+                        )
+                    }
+                    Ok(macho) if no_verify => {
+                        univdreams::translate::decompile::decompile_macho_to_text(&macho)
+                    }
+                    Ok(macho) => {
+                        let verified =
+                            univdreams::translate::decompile::decompile_macho_verified(&macho);
+                        warn_kept_as_bytes(
+                            &input,
+                            verified.opaque.as_deref(),
+                            &verified.raw_functions,
+                        );
+                        univdreams::ast::emit(&verified.ast)
+                    }
+                }
             } else if univdreams::format::wasm::is_wasm(&bytes) {
                 let wasm = univdreams::format::wasm::WasmFile::parse(&bytes)
                     .with_context(|| format!("parse {} as WASM", input.display()))?;

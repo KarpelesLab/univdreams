@@ -14,25 +14,421 @@
 //!
 //! [`MachoFile`]: crate::format::macho::MachoFile
 
+use std::collections::{HashMap, HashSet};
+
+use crate::arch::x86::Bitness;
 use crate::ast::{Field, Item, Module, UdFile, Value};
 use crate::format::macho::{
-    LC_BUILD_VERSION, LC_DYSYMTAB, LC_LOAD_DYLINKER, LC_MAIN, LC_SEGMENT_64, LC_SOURCE_VERSION,
-    LC_SYMTAB, LC_UUID, LcBuildVersion, LcDylib, LcDylinker, LcDysymtab, LcLinkeditData, LcMain,
-    LcSourceVersion, LcSymtab, LcUuid, LoadCommand, MachoCpu, MachoFile, Section64, Segment64,
-    is_dylib_cmd, is_linkedit_data_cmd,
+    LC_BUILD_VERSION, LC_DYSYMTAB, LC_FUNCTION_STARTS, LC_LOAD_DYLINKER, LC_MAIN, LC_SEGMENT_64,
+    LC_SOURCE_VERSION, LC_SYMTAB, LC_UUID, LcBuildVersion, LcDylib, LcDylinker, LcDysymtab,
+    LcLinkeditData, LcMain, LcSourceVersion, LcSymtab, LcUuid, LoadCommand, MachoCpu, MachoFile,
+    Section64, Segment64, is_dylib_cmd, is_linkedit_data_cmd,
 };
+use crate::translate::decompile::native::{self, Native, Part};
+use crate::translate::decompile::sleigh::Known;
 
 /// Build the AST for `macho`. Always succeeds — every byte of
-/// the input is captured either via `@module` structured fields
-/// or via per-segment `@raw` blocks.
+/// the input is captured either via `@module` structured fields,
+/// per-segment `@raw` blocks, or the pinned instructions of its code
+/// sections (see [`decompile_macho_verified`] for the checked form).
 #[must_use]
 pub fn decompile_macho(macho: &MachoFile) -> UdFile {
+    decompile_macho_keeping(macho, &macho.write_to_vec(), Some(&HashSet::new()))
+}
+
+/// [`decompile_macho`] of `macho`, whose bytes are `file`: its code
+/// disassembled except for functions at `keep`'s file offsets, or none
+/// of it without `keep`.
+fn decompile_macho_keeping(macho: &MachoFile, file: &[u8], keep: Option<&HashSet<u64>>) -> UdFile {
     let module = build_macho_module(macho);
-    let symbol_index = collect_symbol_index(macho);
+    let symbol_index = collect_symbol_index(macho, file);
     let mut items = build_macho_symbol_comments(macho, &symbol_index);
-    items.extend(build_macho_disassembly_comments(macho, &symbol_index));
-    items.extend(build_macho_items(macho));
+    let code = keep.and_then(|keep| code_items(macho, file, &symbol_index, keep));
+    if code.is_none() {
+        items.extend(build_macho_disassembly_comments(macho, &symbol_index));
+    }
+    items.extend(build_macho_items(macho, code.unwrap_or_default()));
     UdFile { module, items }
+}
+
+/// A Mach-O decompilation checked to compile back to the input's bytes.
+#[derive(Debug)]
+pub struct VerifiedMacho {
+    pub ast: UdFile,
+    /// Functions kept as bytes because their source didn't compile
+    /// back to them: (file offset, name).
+    pub raw_functions: Vec<(u64, String)>,
+    /// Set when the code couldn't be disassembled safely and is all
+    /// kept as bytes: why.
+    pub opaque: Option<String>,
+}
+
+/// [`decompile_macho`], compiled back and compared with the input: a
+/// function whose source doesn't compile back to its bytes is kept as
+/// bytes instead, and when the whole file still differs all code is.
+#[must_use]
+pub fn decompile_macho_verified(macho: &MachoFile) -> VerifiedMacho {
+    let file = macho.write_to_vec();
+    let mut keep: HashSet<u64> = HashSet::new();
+    let mut names: HashMap<u64, String> = HashMap::new();
+    let reason = loop {
+        let ast = decompile_macho_keeping(macho, &file, Some(&keep));
+        let culprits = match check(&ast, &file) {
+            Ok(()) => {
+                let mut raw_functions: Vec<(u64, String)> = keep
+                    .iter()
+                    .map(|&at| (at, names.get(&at).cloned().unwrap_or_default()))
+                    .collect();
+                raw_functions.sort_unstable();
+                return VerifiedMacho {
+                    ast,
+                    raw_functions,
+                    opaque: None,
+                };
+            }
+            Err((culprits, reason)) => {
+                if culprits.is_subset(&keep) {
+                    break reason;
+                }
+                culprits
+            }
+        };
+        for (at, name) in functions_of(&ast.items) {
+            names.entry(at).or_insert_with(|| name.to_string());
+        }
+        keep.extend(culprits);
+    };
+    VerifiedMacho {
+        ast: decompile_macho_keeping(macho, &file, None),
+        raw_functions: Vec::new(),
+        opaque: Some(reason),
+    }
+}
+
+/// Each function's file offset and name.
+fn functions_of(items: &[Item]) -> impl Iterator<Item = (u64, &str)> {
+    items.iter().filter_map(|i| match i {
+        Item::Function(f) => Some((f.addr?, f.name.as_str())),
+        _ => None,
+    })
+}
+
+/// Whether `ast` compiles back to `file`: if not, the functions at
+/// fault (those that don't lower to their own bytes) and why.
+fn check(ast: &UdFile, file: &[u8]) -> Result<(), (HashSet<u64>, String)> {
+    use crate::translate::compile::{lower_to_macho, parse};
+    let parsed = match parse(&crate::ast::emit(ast)) {
+        Ok(parsed) => parsed,
+        // Find the functions that don't parse on their own.
+        Err(e) => return Err((unparsable_functions(ast), e.to_string())),
+    };
+    let culprits = misfits(&parsed, file);
+    if !culprits.is_empty() {
+        return Err((culprits, "functions don't compile back".into()));
+    }
+    match lower_to_macho(&parsed) {
+        Ok(out) if out == file => Ok(()),
+        Ok(_) => Err((HashSet::new(), "differs where no function is".into())),
+        Err(e) => Err((HashSet::new(), e.to_string())),
+    }
+}
+
+/// A Mach-O with at least this many functions has them checked on
+/// several threads.
+const PARALLEL_FUNCTIONS: usize = 256;
+
+/// Functions of `parsed` that don't lower to exactly the bytes of the
+/// file at their address, within the range up to the next item.
+fn misfits(parsed: &UdFile, file: &[u8]) -> HashSet<u64> {
+    let Ok(codec) = crate::translate::compile::resolve_arch_codec(&parsed.module) else {
+        return functions_of(&parsed.items).map(|(at, _)| at).collect();
+    };
+    // Each function with the end of its range.
+    let starts: Vec<(usize, u64)> = parsed
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| match item {
+            Item::Function(f) => Some((i, f.addr?)),
+            Item::Raw { addr, .. } => Some((i, *addr)),
+            _ => None,
+        })
+        .collect();
+    let ranges: Vec<(&crate::ast::FnDecl, u64, u64)> = starts
+        .iter()
+        .enumerate()
+        .filter_map(|(k, &(i, at))| {
+            let Item::Function(f) = &parsed.items[i] else {
+                return None;
+            };
+            let end = starts.get(k + 1).map_or(file.len() as u64, |&(_, e)| e);
+            Some((f, at, end))
+        })
+        .collect();
+    // A function ends at the next item or before: the last one of a
+    // segment may be followed by padding the module holds.
+    let fails = |&(f, at, end): &(&crate::ast::FnDecl, u64, u64)| -> bool {
+        let Ok(lowered) = crate::translate::compile::lower_function_bytes(f, codec.as_ref()) else {
+            return true;
+        };
+        let original = usize::try_from(at).ok().and_then(|lo| {
+            let hi = lo.checked_add(lowered.len())?;
+            (hi as u64 <= end).then(|| file.get(lo..hi))?
+        });
+        original != Some(lowered.as_slice())
+    };
+    let failed: Vec<bool> = if ranges.len() >= PARALLEL_FUNCTIONS {
+        crate::common::par_map(&ranges, fails)
+    } else {
+        ranges.iter().map(fails).collect()
+    };
+    ranges
+        .iter()
+        .zip(failed)
+        .filter(|(_, failed)| *failed)
+        .map(|((_, at, _), _)| *at)
+        .collect()
+}
+
+/// Functions of `ast` whose source doesn't parse back on its own.
+fn unparsable_functions(ast: &UdFile) -> HashSet<u64> {
+    let module = Module {
+        fields: ast
+            .module
+            .fields
+            .iter()
+            .filter(|f| f.name != "build")
+            .cloned()
+            .collect(),
+    };
+    ast.items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Function(f) => {
+                let one = UdFile {
+                    module: module.clone(),
+                    items: vec![item.clone()],
+                };
+                let ok = crate::translate::compile::parse(&crate::ast::emit(&one))
+                    .is_ok_and(|p| p.items.first() == Some(item));
+                (!ok).then_some(f.addr?)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Code sections larger than this, together, stay bytes: tens of
+/// megabytes of instructions make a source too large to work with.
+const MAX_CODE: u64 = 32 << 20;
+
+/// `S_ATTR_PURE_INSTRUCTIONS` | `S_ATTR_SOME_INSTRUCTIONS`.
+const INSTRUCTIONS: u32 = 0x8000_0400;
+
+/// A section of instructions: its address, file offset and size.
+#[derive(Debug, Clone, Copy)]
+struct CodeSection {
+    addr: u64,
+    offset: u64,
+    size: u64,
+}
+
+impl CodeSection {
+    fn holds(&self, addr: u64) -> bool {
+        (self.addr..self.addr + self.size).contains(&addr)
+    }
+}
+
+/// The sections holding instructions with bytes in the file, sorted by
+/// file offset and not overlapping.
+fn code_sections(macho: &MachoFile) -> Vec<CodeSection> {
+    let mut out: Vec<CodeSection> = Vec::new();
+    for (seg, data) in macho.segments().iter().zip(macho.segment_data()) {
+        let seg_end = seg.fileoff.saturating_add(data.len() as u64);
+        for s in &seg.sections {
+            // Zero-fill kinds have no bytes in the file.
+            let zerofill = matches!(s.flags & 0xff, 0x01 | 0x0c | 0x12);
+            let off = u64::from(s.offset);
+            if s.flags & INSTRUCTIONS != 0
+                && !zerofill
+                && s.size > 0
+                && off >= seg.fileoff
+                && off.checked_add(s.size).is_some_and(|e| e <= seg_end)
+                && s.addr.checked_add(s.size).is_some()
+            {
+                out.push(CodeSection {
+                    addr: s.addr,
+                    offset: off,
+                    size: s.size,
+                });
+            }
+        }
+    }
+    out.sort_by_key(|s| s.offset);
+    let mut end = 0;
+    out.retain(|s| {
+        let keep = s.offset >= end;
+        if keep {
+            end = s.offset + s.size;
+        }
+        keep
+    });
+    out
+}
+
+/// Functions known before disassembly, by address: defined symbols
+/// (external names first), the `LC_MAIN` entry and `LC_FUNCTION_STARTS`.
+fn known_functions(
+    macho: &MachoFile,
+    file: &[u8],
+    symbols: &[MachoSymbol],
+    sections: &[CodeSection],
+) -> Known {
+    const N_STAB: u8 = 0xe0;
+    const N_TYPE: u8 = 0x0e;
+    const N_SECT: u8 = 0x0e;
+    const N_EXT: u8 = 0x01;
+    let in_code = |addr: u64| sections.iter().any(|s| s.holds(addr));
+    let mut known = Known::new();
+    for external in [true, false] {
+        for s in symbols {
+            if s.n_type & N_STAB == 0
+                && s.n_type & N_TYPE == N_SECT
+                && (s.n_type & N_EXT != 0) == external
+                && !s.name.is_empty()
+                && in_code(s.n_value)
+            {
+                known.entry(s.n_value).or_insert_with(|| s.name.clone());
+            }
+        }
+    }
+    for cmd in &macho.commands {
+        if cmd.cmd == LC_MAIN
+            && let Some(main) = LcMain::decode(&cmd.body)
+            && let Some(s) = sections
+                .iter()
+                .find(|s| (s.offset..s.offset + s.size).contains(&main.entryoff))
+        {
+            known
+                .entry(s.addr + (main.entryoff - s.offset))
+                .or_insert_with(|| "_main".into());
+        }
+    }
+    // Function starts: ULEB128 deltas from the start of `__TEXT`.
+    let text = macho
+        .segments()
+        .into_iter()
+        .find(|s| s.fileoff == 0 && s.filesize > 0);
+    let starts = macho
+        .commands
+        .iter()
+        .find(|c| c.cmd == LC_FUNCTION_STARTS)
+        .and_then(|c| LcLinkeditData::decode(&c.body))
+        .and_then(|d| {
+            file.get(d.dataoff as usize..(d.dataoff as usize).checked_add(d.datasize as usize)?)
+        });
+    if let (Some(text), Some(mut data)) = (text, starts) {
+        let align = match macho.cpu() {
+            Some(MachoCpu::Arm64) => 4,
+            _ => 1,
+        };
+        let mut addr = text.vmaddr;
+        while let Some((delta, rest)) = uleb128(data) {
+            if delta == 0 {
+                break;
+            }
+            data = rest;
+            let Some(next) = addr.checked_add(delta) else {
+                break;
+            };
+            addr = next;
+            if addr % align == 0 && in_code(addr) {
+                known.entry(addr).or_default();
+            }
+        }
+    }
+    known
+}
+
+/// A ULEB128 number at the start of `data`, and the bytes after it.
+fn uleb128(data: &[u8]) -> Option<(u64, &[u8])> {
+    let mut value = 0u64;
+    for (i, &b) in data.iter().enumerate().take(10) {
+        value |= u64::from(b & 0x7f) << (7 * i);
+        if b & 0x80 == 0 {
+            return Some((value, &data[i + 1..]));
+        }
+    }
+    None
+}
+
+/// The code sections of `macho` disassembled, functions starting at
+/// [`known_functions`] and call targets: per section, its file range
+/// and its items at file offsets. Functions at a `keep` offset stay
+/// bytes. `None` for a CPU without a decoder, or too much code.
+fn code_items(
+    macho: &MachoFile,
+    file: &[u8],
+    symbols: &[MachoSymbol],
+    keep: &HashSet<u64>,
+) -> Option<Vec<(u64, u64, Vec<Item>)>> {
+    let native = match macho.cpu()? {
+        MachoCpu::X86_64 => Native::X86(Bitness::Bits64),
+        MachoCpu::Arm64 => Native::Aarch64,
+    };
+    let sections = code_sections(macho);
+    if sections.is_empty() || sections.iter().map(|s| s.size).sum::<u64>() > MAX_CODE {
+        return None;
+    }
+    let known = known_functions(macho, file, symbols, &sections);
+    let parts: Vec<Part<'_>> = sections
+        .iter()
+        .map(|s| {
+            (
+                s.addr,
+                &file[s.offset as usize..(s.offset + s.size) as usize],
+            )
+        })
+        .collect();
+    let out = sections
+        .iter()
+        .zip(native::code_parts(native, &known, &parts))
+        .filter_map(|(s, items)| {
+            let mut items = items?;
+            let to_file = |at: u64| at - s.addr + s.offset;
+            for item in &mut items {
+                match item {
+                    Item::Function(f) => f.addr = f.addr.map(to_file),
+                    Item::Raw { addr, .. } => *addr = to_file(*addr),
+                    _ => {}
+                }
+            }
+            let end = s.offset + s.size;
+            let starts: Vec<u64> = items.iter().filter_map(item_addr).collect();
+            for (i, item) in items.iter_mut().enumerate() {
+                if let Item::Function(f) = item
+                    && let Some(at) = f.addr.filter(|at| keep.contains(at))
+                {
+                    let next = starts.get(i + 1).copied().unwrap_or(end);
+                    *item = Item::Raw {
+                        addr: at,
+                        bytes: file[at as usize..next as usize].to_vec(),
+                    };
+                }
+            }
+            Some((s.offset, end, items))
+        })
+        .collect();
+    Some(out)
+}
+
+/// Where a function or `@raw` item starts.
+fn item_addr(item: &Item) -> Option<u64> {
+    match item {
+        Item::Function(f) => f.addr,
+        Item::Raw { addr, .. } => Some(*addr),
+        _ => None,
+    }
 }
 
 /// Convenience: build the AST and pretty-print it to canonical text.
@@ -140,7 +536,7 @@ struct MachoSymbol {
 /// Decode `LC_SYMTAB` once; returns the symbol vector + the
 /// resolved string table so multiple downstream emitters can
 /// share the work.
-fn collect_symbol_index(macho: &MachoFile) -> Vec<MachoSymbol> {
+fn collect_symbol_index(macho: &MachoFile, file_view: &[u8]) -> Vec<MachoSymbol> {
     let Some(symtab_cmd) = macho.commands.iter().find(|c| c.cmd == LC_SYMTAB) else {
         return Vec::new();
     };
@@ -150,7 +546,6 @@ fn collect_symbol_index(macho: &MachoFile) -> Vec<MachoSymbol> {
     if symtab.nsyms == 0 {
         return Vec::new();
     }
-    let file_view = macho.write_to_vec();
     let n = symtab.nsyms as usize;
     let sym_start = symtab.symoff as usize;
     let sym_end = sym_start.saturating_add(n.saturating_mul(16));
@@ -447,24 +842,47 @@ fn format_symbol_line(name: &str, n_type: u8, n_sect: u8, n_desc: u16, n_value: 
     )
 }
 
-fn build_macho_items(macho: &MachoFile) -> Vec<Item> {
+fn build_macho_items(macho: &MachoFile, code: Vec<(u64, u64, Vec<Item>)>) -> Vec<Item> {
     // `segments()` returns segments in the same order as
     // `segment_data()`, with `cmd_index` pointing back to the
     // matching `LC_SEGMENT_64` command. The two iterators line
     // up element-for-element, so we can zip without indexing.
     let segments = macho.segments();
-    let mut entries: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut entries: Vec<(u64, &[u8])> = Vec::new();
     for (seg, data) in segments.iter().zip(macho.segment_data().iter()) {
         if data.is_empty() {
             continue;
         }
-        entries.push((seg.fileoff, data.clone()));
+        entries.push((seg.fileoff, data));
     }
     entries.sort_by_key(|(offset, _)| *offset);
-    entries
-        .into_iter()
-        .map(|(addr, bytes)| Item::Raw { addr, bytes })
-        .collect()
+    // Each segment's bytes, the code sections inside it as their items.
+    let mut code = code.into_iter().peekable();
+    let mut items = Vec::new();
+    for (addr, data) in entries {
+        let seg_end = addr + data.len() as u64;
+        let mut cursor = addr;
+        // Code sections before this segment (inside an overlapping
+        // earlier one) stay in that one's bytes.
+        while code.next_if(|(lo, _, _)| *lo < cursor).is_some() {}
+        while let Some((lo, hi, code_items)) = code.next_if(|(_, hi, _)| *hi <= seg_end) {
+            if lo > cursor {
+                items.push(Item::Raw {
+                    addr: cursor,
+                    bytes: data[(cursor - addr) as usize..(lo - addr) as usize].to_vec(),
+                });
+            }
+            items.extend(code_items);
+            cursor = hi;
+        }
+        if cursor < seg_end {
+            items.push(Item::Raw {
+                addr: cursor,
+                bytes: data[(cursor - addr) as usize..].to_vec(),
+            });
+        }
+    }
+    items
 }
 
 fn field(name: &str, value: Value) -> Field {
@@ -776,5 +1194,81 @@ fn name_field(buf: &[u8; 16]) -> Value {
         Value::String(s.into())
     } else {
         byte_list(buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = format!("{}/testdata/{name}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read(path).expect("fixture")
+    }
+
+    /// The functions of `ast`: file offset, name, instruction count.
+    fn functions(ast: &UdFile) -> Vec<(u64, String, usize)> {
+        ast.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Function(f) => Some((f.addr?, f.name.clone(), f.body.len())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn compiles_back(ast: &UdFile, bytes: &[u8]) {
+        let parsed = crate::translate::compile::parse(&crate::ast::emit(ast)).expect("parses");
+        let out = crate::translate::compile::lower_to_macho(&parsed).expect("lowers");
+        assert!(out == bytes, "differs");
+    }
+
+    /// `__text` and `__stubs` are disassembled: `_main` from the symbol
+    /// table, the stub it calls from the `bl`/`call`.
+    #[test]
+    fn code_is_disassembled_into_functions() {
+        for (name, main, stub) in [
+            ("hello-clang-macho-arm64", (0x460, 13), (0x494, 3)),
+            ("hello-clang-macho-x86_64", (0x470, 0), (0x494, 1)),
+        ] {
+            let bytes = fixture(name);
+            let macho = MachoFile::parse(&bytes).expect("parses");
+            let v = decompile_macho_verified(&macho);
+            assert!(v.opaque.is_none(), "{name}: {:?}", v.opaque);
+            assert!(v.raw_functions.is_empty(), "{name}");
+            let fns = functions(&v.ast);
+            assert_eq!(fns.len(), 2, "{name}: {fns:?}");
+            assert_eq!((fns[0].0, fns[0].1.as_str()), (main.0, "_main"), "{name}");
+            assert_eq!((fns[1].0, fns[1].1.as_str()), (stub.0, "sub_100000494"));
+            assert_eq!(fns[1].2, stub.1, "{name}");
+            if main.1 > 0 {
+                assert_eq!(fns[0].2, main.1, "{name}");
+            }
+            compiles_back(&v.ast, &bytes);
+        }
+    }
+
+    /// A function the verifier keeps stays bytes, and the rest still
+    /// compiles back; without code, everything is bytes.
+    #[test]
+    fn kept_functions_stay_bytes() {
+        let bytes = fixture("hello-clang-macho-arm64");
+        let macho = MachoFile::parse(&bytes).expect("parses");
+        let keep: HashSet<u64> = [0x460].into();
+        let ast = decompile_macho_keeping(&macho, &bytes, Some(&keep));
+        let fns = functions(&ast);
+        assert_eq!(fns.len(), 1);
+        assert_eq!(fns[0].1, "sub_100000494");
+        compiles_back(&ast, &bytes);
+        let ast = decompile_macho_keeping(&macho, &bytes, None);
+        assert!(functions(&ast).is_empty());
+        compiles_back(&ast, &bytes);
+    }
+
+    #[test]
+    fn uleb128_reads_numbers() {
+        assert_eq!(uleb128(&[0x02, 9]), Some((2, &[9u8][..])));
+        assert_eq!(uleb128(&[0xe5, 0x8e, 0x26]), Some((624_485, &[][..])));
+        assert_eq!(uleb128(&[0x80]), None);
     }
 }
