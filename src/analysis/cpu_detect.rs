@@ -726,6 +726,33 @@ pub fn smoothness(bytes: &[u8]) -> f64 {
     near as f64 / differ.max(1) as f64
 }
 
+/// Whether `bytes`, known to be ARM code, are Thumb (`Some(true)`) or
+/// A32 (`Some(false)`), when the signatures of one clearly outscore
+/// the other's; `None` when they don't.
+#[must_use]
+pub fn arm_is_thumb(bytes: &[u8]) -> Option<bool> {
+    if smoothness(bytes) > MAX_SMOOTHNESS {
+        return None;
+    }
+    let scores = cpu_scores(bytes);
+    let best = |names: &[&str]| {
+        scores
+            .iter()
+            .filter(|s| names.contains(&s.cpu.arch))
+            .map(|s| s.score)
+            .fold(0.0, f64::max)
+    };
+    let thumb = best(&["thumb", "thumbeb"]);
+    let arm = best(&["arm", "armeb"]);
+    if thumb >= MIN_SCORE && thumb >= arm * MIN_RATIO {
+        Some(true)
+    } else if arm >= MIN_SCORE && arm >= thumb * MIN_RATIO {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// The CPU `bytes` (a headerless image) holds code for, if one stands
 /// out clearly.
 #[must_use]
@@ -828,5 +855,14 @@ mod tests {
         }
         let guess = detect_cpu(&image).expect("guess");
         assert_eq!(guess.cpu.arch, "thumb");
+    }
+
+    #[test]
+    fn arm_or_thumb() {
+        let thumb = include_bytes!("../../testdata/cpu-detect/thumb.bin");
+        let arm = include_bytes!("../../testdata/cpu-detect/arm.bin");
+        assert_eq!(arm_is_thumb(thumb), Some(true));
+        assert_eq!(arm_is_thumb(arm), Some(false));
+        assert_eq!(arm_is_thumb(&noise(100_000, 7)), None);
     }
 }

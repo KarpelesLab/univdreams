@@ -83,16 +83,24 @@ use crate::format::elf::{
 };
 
 /// The modes SLEIGH decodes executable section `idx` (or a segment, for
-/// `None`) at `addr` in: ARM's mapping symbols pick Thumb, ARM and data.
+/// `None`), `data` at `addr`, in: ARM's mapping symbols pick Thumb, ARM
+/// and data.
 fn sleigh_modes(
     elf: &Elf64File,
     arm_mapping: &[(usize, u64, crate::analysis::ArmMapping)],
     idx: Option<usize>,
     addr: u64,
+    data: &[u8],
 ) -> Vec<(u64, sleigh::Mode)> {
     let mut modes = idx.map_or_else(Vec::new, |idx| sleigh::arm_modes(arm_mapping, idx));
-    // No symbols at all: an odd entry point means Thumb code.
-    if arm_mapping.is_empty() && elf.ehdr.e_machine == EM_ARM && elf.ehdr.e_entry & 1 == 1 {
+    // No symbols at all: an odd entry point means Thumb code, and so
+    // does code whose instructions look like Thumb's (an even entry
+    // point can be A32 code that switches).
+    if arm_mapping.is_empty()
+        && elf.ehdr.e_machine == EM_ARM
+        && (elf.ehdr.e_entry & 1 == 1
+            || crate::analysis::cpu_detect::arm_is_thumb(data) == Some(true))
+    {
         modes.push((addr, sleigh::Mode::Context("TMode", 1)));
     }
     modes
@@ -165,7 +173,7 @@ fn sleigh_sections(
     for (idx, sh, data) in elf.sections() {
         if section_is_emittable(sh) && sh.sh_flags & SHF_EXECINSTR != 0 && !data.is_empty() {
             idxs.push(idx);
-            let modes = sleigh_modes(elf, arm_mapping, Some(idx), sh.sh_addr);
+            let modes = sleigh_modes(elf, arm_mapping, Some(idx), sh.sh_addr, data);
             parts.push((sh.sh_addr, data, modes));
         }
     }
@@ -225,7 +233,7 @@ fn segment_code(
     }
     let parts: Vec<SleighPart<'_>> = found
         .iter()
-        .map(|&(c, data)| (c.addr, data, sleigh_modes(elf, &[], None, c.addr)))
+        .map(|&(c, data)| (c.addr, data, sleigh_modes(elf, &[], None, c.addr, data)))
         .collect();
     let bodies = sleigh_parts(language, &sleigh_known(elf), &parts, true);
     let items = found
