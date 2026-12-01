@@ -10,10 +10,24 @@ use crate::ast::{Field, Item, Module, UdFile, Value};
 /// and diffable.
 const BLOCK: usize = 4096;
 
+/// ARM's decoder state for Thumb code.
+const THUMB: &[super::sleigh::Mode] = &[super::sleigh::Mode::Context("TMode", 1)];
+
 /// Decompile `bytes`, loaded at `load_addr`, as opaque code or data of
 /// `arch` (`"unknown"` when nothing says what it is).
 #[must_use]
 pub fn decompile_raw_opaque(bytes: &[u8], arch: &str, load_addr: u64) -> UdFile {
+    decompile_raw(bytes, arch, load_addr, true)
+}
+
+/// [`decompile_raw_opaque`] without disassembling: the image is
+/// labelled with `arch` but kept as `@raw` blocks.
+#[must_use]
+pub fn decompile_raw_labelled(bytes: &[u8], arch: &str, load_addr: u64) -> UdFile {
+    decompile_raw(bytes, arch, load_addr, false)
+}
+
+fn decompile_raw(bytes: &[u8], arch: &str, load_addr: u64, disassemble: bool) -> UdFile {
     let field = |name: &str, value| Field {
         name: name.into(),
         value,
@@ -29,10 +43,25 @@ pub fn decompile_raw_opaque(bytes: &[u8], arch: &str, load_addr: u64) -> UdFile 
             ),
         ],
     };
-    // Disassembled when a SLEIGH spec covers `arch`.
-    let code = super::sleigh::named_language(arch)
-        .filter(|_| !bytes.is_empty())
-        .and_then(|lang| super::sleigh::code_items(lang, load_addr, bytes));
+    // Disassembled when a SLEIGH spec covers `arch`; Thumb is ARM's
+    // language started in Thumb mode.
+    let (language, modes) = match arch.to_ascii_lowercase().as_str() {
+        "thumb" => (Some("ARM:LE:32:v8"), THUMB),
+        "thumbeb" => (Some("ARM:BE:32:v8"), THUMB),
+        _ => (super::sleigh::named_language(arch), &[][..]),
+    };
+    let modes: Vec<_> = modes.iter().map(|&m| (load_addr, m)).collect();
+    let code = language
+        .filter(|_| disassemble && !bytes.is_empty())
+        .and_then(|lang| {
+            super::sleigh::code_items_with(
+                lang,
+                load_addr,
+                bytes,
+                &modes,
+                &super::sleigh::Known::new(),
+            )
+        });
     if let Some(items) = code {
         return UdFile { module, items };
     }
@@ -51,4 +80,35 @@ pub fn decompile_raw_opaque(bytes: &[u8], arch: &str, load_addr: u64) -> UdFile 
 #[must_use]
 pub fn decompile_raw_opaque_to_text(bytes: &[u8], arch: &str, load_addr: u64) -> String {
     crate::ast::emit(&decompile_raw_opaque(bytes, arch, load_addr))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trip(bytes: &[u8], arch: &str) -> String {
+        let text = decompile_raw_opaque_to_text(bytes, arch, 0x1000);
+        let parsed = crate::translate::compile::parse(&text).unwrap();
+        let lowered = crate::translate::compile::lower_to_raw(&parsed).unwrap();
+        assert_eq!(lowered, bytes, "{text}");
+        text
+    }
+
+    #[test]
+    fn any_arch_name_compiles_back() {
+        // No codec claims these names; the pinned bytes still lower.
+        round_trip(&[0x0d, 0x00, 0x80, 0x01, 0x00, 0x90], "tricore");
+        round_trip(&[0xcb, 0x00, 0xdb, 0x00], "c166");
+    }
+
+    #[cfg(feature = "sleigh")]
+    #[test]
+    fn thumb_decodes_in_thumb_mode() {
+        // push {r4, lr}; movs r0, #1; pop {r4, pc}; bx lr
+        let text = round_trip(&[0x10, 0xb5, 0x01, 0x20, 0x10, 0xbd, 0x70, 0x47], "thumb");
+        assert!(text.contains("bx lr"), "{text}");
+        assert!(text.contains("push"), "{text}");
+        let text = round_trip(&[0xb5, 0x10, 0x20, 0x01, 0xbd, 0x10, 0x47, 0x70], "thumbeb");
+        assert!(text.contains("bx lr"), "{text}");
+    }
 }

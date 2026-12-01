@@ -103,7 +103,11 @@ pub(crate) fn lower_flat_image_unsized(
 /// Every `@raw` block and `@addr` function of `file` lowered to bytes,
 /// in address order.
 fn flat_blocks(file: &UdFile) -> Result<Vec<(u64, Vec<u8>)>, RawLowerError> {
-    let arch = resolve_arch_codec(&file.module)?;
+    // A headerless image names whatever CPU it was given or guessed
+    // (`tricore`, `c166`, a Ghidra language id); one without a codec
+    // still lowers, since its code is pinned bytes.
+    let arch = resolve_arch_codec(&file.module)
+        .unwrap_or_else(|_| Box::new(crate::arch::opaque::OpaqueCodec));
     let mut owned_function_bytes: Vec<Vec<u8>> = Vec::new();
     let mut blocks: Vec<(u64, Vec<u8>)> = Vec::new();
     for item in &file.items {
