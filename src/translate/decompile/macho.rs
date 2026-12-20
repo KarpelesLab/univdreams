@@ -117,17 +117,18 @@ fn functions_of(items: &[Item]) -> impl Iterator<Item = (u64, &str)> {
 /// Whether `ast` compiles back to `file`: if not, the functions at
 /// fault (those that don't lower to their own bytes) and why.
 fn check(ast: &UdFile, file: &[u8]) -> Result<(), (HashSet<u64>, String)> {
-    use crate::translate::compile::{lower_to_macho, parse};
-    let parsed = match parse(&crate::ast::emit(ast)) {
-        Ok(parsed) => parsed,
-        // Find the functions that don't parse on their own.
-        Err(e) => return Err((unparsable_functions(ast), e.to_string())),
-    };
-    let culprits = misfits(&parsed, file);
+    // A second full AST and a copy of its source can more than
+    // double peak memory. Check the text a batch at a time instead.
+    // Once each batch parses back identically, the original AST is
+    // also the parsed one. Keep the byte checks global so adjacent
+    // functions on either side of a batch boundary still constrain
+    // each other.
+    check_text(ast)?;
+    let culprits = misfits(ast, file);
     if !culprits.is_empty() {
         return Err((culprits, "functions don't compile back".into()));
     }
-    match lower_to_macho(&parsed) {
+    match crate::translate::compile::lower_to_macho(ast) {
         Ok(out) if out == file => Ok(()),
         Ok(_) => Err((HashSet::new(), "differs where no function is".into())),
         Err(e) => Err((HashSet::new(), e.to_string())),
@@ -191,9 +192,16 @@ fn misfits(parsed: &UdFile, file: &[u8]) -> HashSet<u64> {
         .collect()
 }
 
-/// Functions of `ast` whose source doesn't parse back on its own.
-fn unparsable_functions(ast: &UdFile) -> HashSet<u64> {
-    let module = Module {
+/// Print and reparse at most about 64K instructions or 1 MiB of raw
+/// bytes at a time. Always finish the current function. Only the first
+/// batch needs the complete module: the subsequent batches need its
+/// arch and bitness but not the load commands or padding.
+fn check_text(ast: &UdFile) -> Result<(), (HashSet<u64>, String)> {
+    use crate::ast::emit_parts;
+    use crate::translate::compile::parse;
+
+    const BUDGET: usize = 64 * 1024;
+    let brief = Module {
         fields: ast
             .module
             .fields
@@ -202,26 +210,49 @@ fn unparsable_functions(ast: &UdFile) -> HashSet<u64> {
             .cloned()
             .collect(),
     };
-    ast.items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Function(f) => {
-                let one = UdFile {
-                    module: module.clone(),
-                    items: vec![item.clone()],
-                };
-                let ok = crate::translate::compile::parse(&crate::ast::emit(&one))
-                    .is_ok_and(|p| p.items.first() == Some(item));
-                (!ok).then_some(f.addr?)
+    let mut module = &ast.module;
+    let mut rest = ast.items.as_slice();
+    loop {
+        let mut count = 0;
+        let mut cost = 0;
+        for item in rest {
+            cost += match item {
+                Item::Function(f) => 1 + f.body.len(),
+                Item::Raw { bytes, .. } => 1 + bytes.len() / 16,
+                _ => 1,
+            };
+            count += 1;
+            if cost >= BUDGET {
+                break;
             }
-            _ => None,
-        })
-        .collect()
+        }
+        let (batch, tail) = rest.split_at(count);
+        let result = parse(&emit_parts(module, batch));
+        let reason = match result {
+            Ok(p) if p.module == *module && p.items == batch => None,
+            Ok(_) => Some("source didn't parse back identically".to_owned()),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(reason) = reason {
+            // Isolate just the functions that fail on their own.
+            let culprits = batch
+                .iter()
+                .filter_map(|item| {
+                    let Item::Function(f) = item else { return None };
+                    let ok = parse(&emit_parts(&brief, [item]))
+                        .is_ok_and(|p| p.items.first() == Some(item));
+                    (!ok).then_some(f.addr?)
+                })
+                .collect();
+            return Err((culprits, reason));
+        }
+        if tail.is_empty() {
+            return Ok(());
+        }
+        rest = tail;
+        module = &brief;
+    }
 }
-
-/// Code sections larger than this, together, stay bytes: tens of
-/// megabytes of instructions make a source too large to work with.
-const MAX_CODE: u64 = 32 << 20;
 
 /// `S_ATTR_PURE_INSTRUCTIONS` | `S_ATTR_SOME_INSTRUCTIONS`.
 const INSTRUCTIONS: u32 = 0x8000_0400;
@@ -422,7 +453,7 @@ fn uleb128(data: &[u8]) -> Option<(u64, &[u8])> {
 /// The code sections of `macho` disassembled, functions starting at
 /// [`known_functions`] and call targets: per section, its file range
 /// and its items at file offsets. Functions at a `keep` offset stay
-/// bytes. `None` for a CPU without a decoder, or too much code.
+/// bytes. `None` for a CPU without a decoder or no code sections.
 fn code_items(
     macho: &MachoFile,
     file: &[u8],
@@ -430,7 +461,7 @@ fn code_items(
     keep: &HashSet<u64>,
 ) -> Option<Vec<(u64, u64, Vec<Item>)>> {
     let sections = code_sections(macho);
-    if sections.is_empty() || sections.iter().map(|s| s.size).sum::<u64>() > MAX_CODE {
+    if sections.is_empty() {
         return None;
     }
     let known = known_functions(macho, file, symbols, &sections);
@@ -504,7 +535,7 @@ fn item_addr(item: &Item) -> Option<u64> {
 /// Convenience: build the AST and pretty-print it to canonical text.
 #[must_use]
 pub fn decompile_macho_to_text(macho: &MachoFile) -> String {
-    crate::ast::emit(&decompile_macho(macho))
+    crate::ast::emit_owned(decompile_macho(macho))
 }
 
 fn build_macho_module(macho: &MachoFile) -> Module {
@@ -1362,6 +1393,7 @@ mod tests {
                 assert_eq!(fns[0].2, main.1, "{name}");
             }
             compiles_back(&v.ast, &bytes);
+            assert_eq!(crate::ast::emit_owned(v.ast), src);
         }
     }
 
@@ -1400,6 +1432,34 @@ mod tests {
         let ast = decompile_macho_keeping(&macho, &bytes, None);
         assert!(functions(&ast).is_empty());
         compiles_back(&ast, &bytes);
+    }
+
+    // A single code section beyond the former aggregate 32 MiB cut-off.
+    // Put code at both ends of a large fill so this exercises the size
+    // check without needing millions of instructions on CI.
+    #[test]
+    fn large_code_keeps_instructions_at_both_ends() {
+        const SIZE: u32 = (32 << 20) + 2;
+        let mut bytes = vec![0u8; 0x1000 + SIZE as usize];
+        let mut put = |offset: usize, words: &[u32]| {
+            for (i, word) in words.iter().enumerate() {
+                let at = offset + 4 * i;
+                bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
+            }
+        };
+        put(0, &[0xfeed_face, 7, 3, 2, 1, 124, 1]); // mach_header
+        put(28, &[LC_SEGMENT, 124]);
+        put(52, &[0x1000, SIZE, 0x1000, SIZE, 7, 5, 1, 0]);
+        put(116, &[0x1000, SIZE, 0x1000, 2, 0, 0, INSTRUCTIONS, 0, 0]);
+        bytes[0x1000] = 0xc3;
+        *bytes.last_mut().unwrap() = 0xc3;
+        let macho = MachoFile::parse(&bytes).unwrap();
+        let ast = decompile_macho(&macho);
+        let fns = functions(&ast);
+        assert_eq!(fns.len(), 2);
+        assert_eq!(fns[0].0, 0x1000);
+        assert_eq!(fns[1].0, bytes.len() as u64 - 1);
+        assert!(crate::translate::compile::lower_to_macho(&ast).unwrap() == bytes);
     }
 
     #[test]

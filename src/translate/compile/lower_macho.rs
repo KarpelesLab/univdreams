@@ -88,53 +88,35 @@ pub fn lower_to_macho(file: &UdFile) -> Result<Vec<u8>, MachoLowerError> {
 
     let mut out = vec![0u8; file_size as usize];
 
-    // Drop every @raw / function bytes block at its declared file
-    // offset. These ARE the segment payloads (one @raw per
-    // `LC_SEGMENT_64` with filesize > 0). They may overlap with
-    // the header / load-command bytes for the leading __TEXT
-    // segment — that's handled by overlaying header + commands
-    // AFTER the segments, making the structured fields the
-    // source of truth.
-    let mut raws: Vec<(u64, Vec<u8>)> = Vec::new();
+    // Write each payload directly into the file. Raw bytes are
+    // borrowed, and only one lowered function is live at a time.
+    // As in MachoFile::write_to_vec, the header and commands overlay
+    // the leading __TEXT segment.
     for item in &file.items {
-        match item {
-            Item::Raw { addr, bytes } => raws.push((*addr, bytes.clone())),
+        let lowered;
+        let (addr, bytes) = match item {
+            Item::Raw { addr, bytes } => (*addr, bytes.as_slice()),
             Item::Function(f) => {
                 let addr = f.addr.ok_or_else(|| MachoLowerError::FunctionWithoutAddr {
                     name: f.name.clone(),
                 })?;
-                let bytes =
-                    crate::translate::compile::lower::lower_function_bytes(f, arch.as_ref())?;
-                raws.push((addr, bytes));
+                lowered = crate::translate::compile::lower::lower_function_bytes(f, arch.as_ref())?;
+                (addr, lowered.as_slice())
             }
-            Item::Comment(_)
-            | Item::Section { .. }
-            | Item::Strings { .. }
-            | Item::Notes { .. }
-            | Item::JumpTable { .. } => {}
+            _ => continue,
+        };
+        if addr >= file_size {
+            return Err(MachoLowerError::RawPastEnd { addr, file_size });
         }
-    }
-    for (addr, bytes) in &raws {
         let len = bytes.len() as u64;
-        let end = addr.checked_add(len).ok_or(MachoLowerError::RawOverflows {
-            addr: *addr,
-            len,
-            file_size,
-        })?;
-        if *addr >= file_size {
-            return Err(MachoLowerError::RawPastEnd {
-                addr: *addr,
-                file_size,
-            });
-        }
-        if end > file_size {
+        if len > file_size - addr {
             return Err(MachoLowerError::RawOverflows {
-                addr: *addr,
+                addr,
                 len,
                 file_size,
             });
         }
-        let off = *addr as usize;
+        let off = addr as usize;
         out[off..off + bytes.len()].copy_from_slice(bytes);
     }
 

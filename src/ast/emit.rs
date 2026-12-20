@@ -19,11 +19,26 @@ use crate::ast::types::{
 /// included; the file always ends in `\n`.
 #[must_use]
 pub fn emit(file: &UdFile) -> String {
+    emit_parts(&file.module, &file.items)
+}
+
+/// Like [`emit`], dropping each top-level item as soon as its text is
+/// written. Useful when the caller doesn't need the AST afterwards.
+#[must_use]
+pub fn emit_owned(file: UdFile) -> String {
+    emit_parts(&file.module, file.items)
+}
+
+/// Emit any consecutive group of top-level items without cloning them.
+pub(crate) fn emit_parts(
+    module: &Module,
+    items: impl IntoIterator<Item = impl std::borrow::Borrow<Item>>,
+) -> String {
     let mut out = String::new();
-    emit_module(&mut out, &file.module);
-    for item in &file.items {
+    emit_module(&mut out, module);
+    for item in items {
         out.push('\n');
-        emit_item(&mut out, item);
+        emit_item(&mut out, item.borrow());
     }
     out
 }

@@ -1155,7 +1155,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                             verified.opaque.as_deref(),
                             &verified.raw_functions,
                         );
-                        univdreams::ast::emit(&verified.ast)
+                        univdreams::ast::emit_owned(verified.ast)
                     }
                 }
             } else if univdreams::format::wasm::is_wasm(&bytes) {

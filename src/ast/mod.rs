@@ -21,7 +21,8 @@
 mod emit;
 mod types;
 
-pub use emit::emit;
+pub(crate) use emit::emit_parts;
+pub use emit::{emit, emit_owned};
 pub use types::{
     AttrValue, Attribute, EpilogueParams, Field, FnDecl, Item, JumpTableEntry, LocalDecl,
     LocalKind, Module, NoteEntry, Param, PrologueParams, Signature, Stmt, Type, UdFile, Value,
