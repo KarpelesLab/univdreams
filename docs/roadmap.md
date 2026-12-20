@@ -1,18 +1,20 @@
 # Roadmap
 
-Phases are ordered by dependency, not calendar. Each phase has a definition of done; the suite of tests defending the contract is the gate.
+This page tracks the development branch. The [changelog](../CHANGELOG.md) records published releases. Each change must preserve the [round-trip contract](round-trip-contract.md).
+
+The numbered phases describe dependencies. Several have advanced together. The later sections track Win16, EVM and firmware work in more detail. Corpus measurements record individual runs and their sample sizes.
 
 ## Phase 0 — Foundations ✅
 
 - [x] Project plan, README, design docs.
-- [x] Cargo workspace skeleton.
+- [x] Cargo project. The former workspace has been one `univdreams` crate since 0.4.0.
 - [x] CI: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`.
 - [x] Round-trip test harness running on real fixtures.
 - [x] License (MIT, 2026 Karpeles Lab Inc).
 
 ## Phase 1 — ELF + x86-64 instruction-level round-trip ✅
 
-- [x] `ud-format-elf`: hand-rolled ELF64-LE reader + writer, byte-identical.
+- [x] `format::elf` hand-rolled ELF64-LE reader + writer, byte-identical.
 - [x] `arch::x86`: iced-x86 integration; decode + dual-path emit (preserved bytes for round-trip; `BlockEncoder` for analysis-then-edit).
 - [x] CLI: `ud roundtrip <bin>` runs the loop and reports diffs.
 
@@ -30,7 +32,7 @@ The phase exposed iced's canonicalization of redundant prefixes (e.g. drops the 
 ## Phase 3 — Source language v0 ✅
 
 - [x] `ast`: AST types + canonical pretty-printer.
-- [x] `ud-compile`: hand-rolled lexer + recursive-descent parser; ParseError with line/col diagnostics.
+- [x] `translate::compile` uses a hand-written lexer and recursive-descent parser. `ParseError` reports the line and column.
 - [x] Round-trip property tests on parser/emitter (synthetic + against real decompile output).
 - [x] Directives wired up: `@module`, `@section`, `@addr`, `@asm` (with optional pinned bytes), `@raw`, top-level and section-level comments.
 - [x] AST extended with typed function signatures (`Type`, `Param`, `Signature`).
@@ -38,8 +40,8 @@ The phase exposed iced's canonicalization of redundant prefixes (e.g. drops the 
 ## Phase 4 — Whole-binary source round-trip ✅
 
 - [x] AST / parser / emitter handle complete ELF metadata in `@module.build`: ehdr fields, phdrs, shdrs (with resolved names), padding regions.
-- [x] `ud-format-elf::Elf64File::from_parts` exposed for reconstructive callers.
-- [x] `ud-compile::lower_to_elf` reads the AST and produces a byte-identical ELF.
+- [x] `format::elf::Elf64File::from_parts` exposed for reconstructive callers.
+- [x] `translate::compile::lower_to_elf` reads the AST and produces a byte-identical ELF.
 - [x] Whole-binary round-trip property defended on every push: `lower_to_elf(parse(decompile_to_text(elf)))` byte-equals the input. Verified across both x86_64 fixtures (33,680 bytes).
 
 This phase wasn't in the original numbering — the original Phase 3 was "structured control flow." Whole-binary round-trip turned out to be the right next step because it's the precondition for everything that follows: edits, signature recovery, type recovery, etc.
@@ -52,52 +54,42 @@ What's done:
 - [x] Size-filling pass for size-less discovery sources (signatures, symtab entries with `st_size = 0`).
 - [x] `debug` module with DWARF reader. `DW_TAG_subprogram` walks yield typed function signatures: parameter and return types via `DW_TAG_base_type` (size+encoding) and `DW_TAG_pointer_type` (recursive).
 - [x] Decompile attaches DWARF signatures to `FnDecl` AST nodes.
+- [x] Without DWARF, infer [x86 argument and return types](source-language.md#inferred-x86-signatures) from register reads, stack slots and memory accesses. SysV x86-64, Windows x64 and conventional i386 stack arguments are covered. The `#[inferred]` flag distinguishes estimates. Conflicting accesses can leave a pointee or return type unknown.
 
 Still ahead:
 
 - [ ] Conservative confidence scoring for signature matches (currently always-trusts-the-DB).
 - [ ] Static-link fixture corpus + libc primitive signatures (`memcpy`, `memmove`, `memset`, `strlen`, `strcpy`, `strcmp`, `strncmp`, `malloc`, `free`, `printf`-family) for glibc/musl.
-- [ ] Type recovery from access patterns when DWARF is absent.
+- [ ] Extend inference beyond the observed prefix of integer argument slots to floating-point arguments, additional calling conventions and more architectures.
 - [ ] Composite types (structs, unions, arrays) in the AST type vocabulary.
 
-## Phase 6 — `-O2 scalar` correctness (not started)
+## Phase 6 — Scalar optimisation (in progress)
 
-Goal: cleanly handle the optimizations scalar `-O2` performs — register allocation, instruction reordering, tail calls, dead-store elimination effects, common subexpression elimination, peephole choices. Mostly about *preserving* what the compiler did, not redoing it.
+- [x] Preserve instruction choices and order through pinned bytes, named registers and per-function verification for x86 ELF and PE.
+- [x] Recognise common tail jumps and classify i386 cdecl, stdcall, thiscall and fastcall shapes.
+- [ ] Support explicit reordering constraints and register allocation directives for edited functions.
+- [ ] Broaden calling-convention inference and compare more toolchain and optimisation combinations.
 
-- [ ] Reordering directives (`@no_reorder`, ordering hints).
-- [ ] Register-allocation pinning (`@reg(rN)`).
-- [ ] Tail-call recognition (`@tail`).
-- [ ] Calling-convention inference covering common variations.
-- [ ] Sufficient corpus diversity to catch regressions.
+## Phase 7 — Structured statement lifting (in progress)
 
-## Phase 7 — Structured statement lifting (not started)
+- [x] Recover typed locals, assignments, arithmetic and return expressions for common x86 instruction sequences.
+- [x] Lift conditional branches, loops, short-circuit conditions and common switch dispatch tables. Unstructured edges can still use labels and `goto`.
+- [ ] Recover more loop shapes, including counted `for` loops, and combine declarations with initialisers where safe.
 
-Function bodies today are sequences of `@asm("text", [bytes])` lines. This phase replaces some of those with typed expressions where the lifter can recover them safely:
+Instructions outside a recognised pattern retain their assembly and pinned bytes.
 
-- [ ] `let x: T = expr;`
-- [ ] `return expr;`
-- [ ] Simple arithmetic via DWARF + iced semantics.
-- [ ] If / while / for from CFG structuring (Sharir, Cifuentes-style).
-- [ ] Switch-table recognition (jump tables in `.rodata`).
-- [ ] Short-circuit boolean rebuild for `&&` / `||`.
+## Phase 8 — Edit-aware lowering (in progress)
 
-The escape hatch (`@asm` with bytes) remains available at every level of incomplete recovery. Round-trip is preserved by construction — the bytes are still pinned.
+- [x] `ud verify` compares x86-64 assembly text with pinned bytes and reports disagreements.
+- [x] Compile unpinned instructions on supported assemblers. The EVM section below lists which lifted edits can change code size.
+- [ ] Report the effect of length-changing native edits before repacking.
+- [ ] Offer an explicit mode for discarding all pins and choosing canonical encodings where supported.
 
-## Phase 8 — Edit-aware lower (not started)
+## Phase 9 — Additional architectures and formats (in progress)
 
-Editing semantics are not yet defined. Concretely:
-
-- [ ] Warn (but don't fail) when an `@asm` line's text and pinned bytes disagree.
-- [ ] When a function's lowered length changes due to an edit, surface the change so the user can decide whether to repack.
-- [ ] Provide a "drop bytes, re-encode from text" mode behind a flag for users who want canonical encodings (paying the cost of losing redundant-prefix preservation).
-
-## Phase 9 — Second arch and second format (not started)
-
-- [ ] PE/COFF reader/writer or Mach-O reader/writer.
-- [ ] arm64 backend (or x86 32-bit on the existing format).
-- [ ] Toolchain-specific runtime/CRT signatures for the new target.
-
-The arch-trait abstraction (`ArchInsn`) is in place; adding a backend is mostly a question of writing the decoder/encoder/lifter for the new arch and shipping signatures.
+- [x] PE/COFF, thin and universal Mach-O, NE, raw images, WebAssembly, EVM and firmware containers.
+- [x] i386, AArch64, 6502, eBPF/SBF and additional processors through SLEIGH. The [target table](../README.md#targets) summarises the level of support.
+- [ ] Expand toolchain-specific runtime and CRT signatures beyond x86-64 ELF.
 
 ### NE (16-bit Windows New Executable) — round-trip + readable listing ✅
 
@@ -192,7 +184,8 @@ Driven by a corpus of a few thousand firmware blobs (raw images and ELF, for ARM
 
 - [x] Opaque architectures: ELF of any `e_machine` keeps its headers, sections and segments, with code as `@raw` until a decoder lands, and names its CPU (`arch: "hexagon"`); headerless inputs nothing recognises become a `format: "raw"` image of `@raw` blocks; `ud decompile --arch <cpu> --load-addr <addr>` labels a headerless input instead of guessing.
 - [x] Headerless images guess their CPU (`analysis::cpu_detect`): per-ISA instruction signatures (returns, prologues, epilogues, stack adjustments) scored against the image's own byte statistics, answering only when one CPU stands out; `ud decompile` disassembles what it detects (up to 16 MiB; `--arch none` doesn't guess), as do container payloads that name no CPU (Intel HEX, S-records, MBN, …); ARM ELF code without mapping symbols is read as Thumb when it looks like Thumb, not only for an odd entry point and prints the guess, `ud guess-arch [-v] [--explain <cpu>]` shows the scores. ARM / Thumb (both byte orders), AArch64, MIPS, PowerPC, SPARC, SuperH, 68000, Hexagon, ARC, Xtensa, RISC-V, TriCore, V850, C166, NDS32, M32R, H8, Alpha, z/Architecture, MCS-96, x86, 8051, Z80, 68HC16, STM8. Corpus raw images (2 × 1-in-20, 6,173 files, labels from another heuristic): 85.9–86.8% the labelled CPU, 0.1–0.3% another (mostly disputed labels), the rest unknown (calibration data, waveforms, compressed BIOS modules, CPUs without a candidate).
-  - [ ] Load-address detection; candidates for the long tail (68HC11, 6502 beyond the reset-vector heuristic, IA-64, PIC, C-SKY); telling ARCv2 from ARCompact.
+  - [x] `ud decompile` and `ud guess-arch -v` estimate a page-aligned load address from a Cortex-M table at offset zero or at least six distinct absolute string pointers. The pointer scan examines the first 4 MiB and requires twice as many votes as the runner-up. Explicit addresses win. The fallback is zero, with the existing end-of-memory convention for 6502.
+  - [ ] Cover unaligned loads and vector tables after a header. Add candidates for the long tail (68HC11, 6502 beyond the reset-vector heuristic, IA-64, PIC, C-SKY). Distinguish ARCv2 from ARCompact.
 - [x] 6502 raw images: the image heuristic checks that the reset code decodes; bytes before the first function and a truncated last instruction stay `@raw`; unnamed zero-page stores (`$0D = A`) parse back.
 - [x] ELF decompiles are verified: `ud decompile` compiles the source back, and a function whose source doesn't rebuild its bytes (or that doesn't decode) is kept as `@raw` and reported; `--no-verify` skips it.
 - [x] Big-endian ELF (MIPS, PowerPC, SPARC, S/390, …) round-trips; a truncated or malformed ELF falls back to a raw image labelled with its header's CPU.
@@ -218,7 +211,9 @@ Driven by a corpus of a few thousand firmware blobs (raw images and ELF, for ARM
 - [x] ZIP archives (`zip`): entries with their local and central header fields, data descriptors, extra fields and comments; deflated members inflated and re-made by the zlib / GNU gzip ports (the level the flags suggest, every level for members up to 256 KiB), else the stream kept; CRCs, sizes and offsets derived. All 157 ZIP files identical (as before), 151 structured (before: raw bytes); 204 deflate streams kept (mostly 7-Zip / Windows-made). Archives over 64 MiB stay bytes (a 412 MB one took over 10 minutes).
 - [x] VW group flash files: ODIS `.frf` (the ZIP under VW_Flash's keystream cipher; the ODX flash container's text with each `FLASHDATA` a part), `.sgo` (header, records, blocks with the `0xFF` XOR undone; table and checksum derived). Flash data under VW_Flash's published schemes is shown decoded: AES-128-CBC under the Simos 12/12.2/16/18/18.10/18.41 and DQ381 keys, Simos LZSS (re-made by a port of VW_Flash's `lzss.c`, byte-identical on the corpus), Simos XOR, legacy Simos compression (stream kept), SGO zlib blocks. Corpus 1 in 20 (1,084 files): all identical before and after; FRF 651 of 651 structured (before: raw bytes), 179 with code (TriCore, V850, …; 0 before); SGO 433 of 433 structured, 82 with code (18 before, mostly a whole encrypted file guessed as some CPU).
 - [x] Award BIOS images (`lha`): the chain of LHA modules decompressed (the system BIOS and `.rom` modules as real-mode x86) with the fill, decompression and boot blocks between; `-lh5-` streams re-made by the EfiCompress port run as Okumura's ar002 (checked against ar002 built from source), each from the text buffer the previous module left, as Award's tools pack them in one run. Corpus raw images labelled x86 (1 in 20, 325 files): all identical before and after; 181 Award images structured and disassembled (were opaque), 616 of 618 modules' streams re-made (2 kept: packed from a buffer a later module left).
-- [ ] Containers: Cypress CYACD, TI ROM boot tables; gzip streams from other compressors (busybox, pigz, 7-Zip) are kept as bytes. VW flash data in Bosch's `BCB` format (`ENCRYPT-COMPRESS-METHOD` 11 with a `[SOURCE]` header, the largest share of FRF blocks), AES under unpublished keys (most `AA` blocks), `A1`, `2x` and SGO formats 1/2/11 have no public description and stay bytes.
+- [x] [Cypress CYACD v1 and TI ROM boot tables](source-language.md#firmware-containers). CYACD preserves flash row order, letter case, line endings and checksum overrides. TI C28x and C6000 readers retain block order, address units and padding in both byte orders. The CLI also recognises continuous STX/ETX-framed ASCII-Hex tables.
+- [ ] Validate against a larger device corpus and add CYACD2 and discontinuous TI ASCII-Hex records.
+- [ ] Gzip streams from other compressors (busybox, pigz, 7-Zip) are kept as bytes. VW flash data in Bosch's `BCB` format (`ENCRYPT-COMPRESS-METHOD` 11 with a `[SOURCE]` header, the largest share of FRF blocks), AES under unpublished keys (most `AA` blocks), `A1`, `2x` and SGO formats 1/2/11 have no public description and stay bytes.
 - [ ] Decoders for the corpus' CPUs from Ghidra's SLEIGH processor specs (a pure-Rust SLEIGH engine), so instructions round-trip as `@asm` with pinned bytes; encoders and lifting after.
   - [x] icicle-emu's SLEIGH engine vendored (`src/sleigh/`), Ghidra's specs for 32 processors embedded (`sleigh-specs/`, feature `sleigh`); all 126 languages compile, with a 128-bit context register (Hexagon and PA-RISC need more than 64 bits). Engine extensions for Ghidra's grammar: names in non-register spaces, compound `if` conditions and store addresses, `[expr]` branch targets, sizeless constant targets, space attributes in any order, `_` in attach values, partially overlapping registers (own storage), named p-code sections and `crossbuild` (Hexagon, accepted, not modelled); constructors whose p-code the engine can't type, or that `globalset` a computed address, still decode without p-code. Delay slots decode as their own instruction.
   - [x] Hexagon packets: each packet (parse bits 15:14 end it) is one `@asm("{ a ; b ; … }", [bytes])`; its words decode in the packet context the spec carries with `globalset` (slot offset, `immext` constant extenders, `.new` register slots), and a packet cut short by bytes that don't decode leaves its words on their own and restarts the context. The spec now records the `.new` slot for conditional loads, `Rx.H`/`Rx.L` and compound `Rd16 = … ; jump` (`# univdreams:`). Checked against `llvm-objdump --triple=hexagon` on five libraries: same packet boundaries everywhere both decode, same `.new` registers and extended constants (HVX's own display gaps aside: raw `Vuu_0812` field names, `vtmp.new`).
@@ -238,10 +233,12 @@ Driven by a corpus of a few thousand firmware blobs (raw images and ELF, for ARM
   - [x] x86 (16-, 32- and 64-bit) and AArch64 code the lifters don't reach — headerless images, ELF without section headers, container payloads — is disassembled with the hand-written decoders through the same instruction stream and function splitting as SLEIGH code (an `InsnDecoder` trait): one `@asm` per instruction in Intel syntax with its bytes pinned, `.byte` for what doesn't decode, functions at symbols, the entry point and call targets (`call 00401020h` names `sub_401020` too); runs of 64 or more equal bytes (erased flash, zero fill) stay `@raw`. Corpus raw images labelled x86/AArch64 (1 in 20, 407 files, all identical before and after): 222 disassembled (140 x86, 81 AArch64, 1 real-mode), were all `@raw` (69M instructions); the rest are images the CPU detector doesn't recognise (compressed or data). ELF without section headers (1 in 4, 383 x86/AArch64): all identical, 246 disassembled (243 AArch64), the rest header-only `.mdt`/`.b00` splits. All identical too, with more code disassembled: Qualcomm MBN 17 of 224 (AArch64), uImage 5 of 5, option ROMs 225 of 229, flash images (FMAP, Intel descriptor; 1 in 10) 118 of 154, 98M → 140M instructions.
   - [x] AArch64 instruction text comes from Ghidra's AARCH64 SLEIGH specification (vendored; BFI/BFC and MOV-vs-ORR aliases changed to objdump's choice), everywhere AArch64 code is shown: the ELF/object lifter's `@asm` (`.inst 0x…` for words it doesn't decode) and the flat-code path, where its p-code also gives calls (`bl` starts functions), jumps and ends; the hand-written decoder still drives lifting. An engine fix came with it: a field constraint after a complex one on the same bits kept a stale bit (32-bit `lsl` decoded as `ubfm`; MSP430's `x(SP)` after `@SP+`). Compiles in 0.13 s, +31 MB. Corpus, mnemonic agreeing with GNU objdump per 4-byte `@asm` (all identical before and after, `<arm64 0x…>` placeholders → 0): raw images (1 in 20, 84 files, 29.0M) 8.1% → 99.0%, Qualcomm MBN (all 17, 1.4M) 10.4% → 99.6%, ELF without section headers (1 in 4, 377, 48.0M) 7.5% → 97.5%, ELF and objects (1 in 40, 394, 13.9M) 10.3% → 98.7%.
   - [x] ARM64 PE and Mach-O code as `@asm` through the same native path, checked per function (one that doesn't compile back stays bytes): PE (0xAA64) functions at the entry point, exports, `.pdata` RUNTIME_FUNCTIONs and `bl` targets; thin Mach-O (arm64, arm64e, x86-64) code sections (`__text`, `__stubs`, `__auth_stubs`, …) with functions at symbols, `LC_MAIN`, `LC_FUNCTION_STARTS` and call targets; fat Mach-O a `macho_fat` container of its slices; a Mach-O cut short inside a segment parses (it failed to decompile). Corpus, all 24 AArch64 PE and 29 Mach-O (52 identical before, 53 after): PE 0 → 1.65M `@asm` in 18,479 functions, thin Mach-O 0 → 19.3M in 127,635 (17.4M/116,001 arm64), fat 7.4K → 25.2M in 8,130.
-  - [ ] Mach-O: code sections over 32 MiB in all stay bytes (one 138 MB file); stubs aren't named from the indirect symbol table; 32-bit Mach-O (i386, PowerPC slices) is a flat image. ARM64EC (an x64 PE with ARM64 code ranges) isn't handled; the corpus has none.
+  - [x] Thin and universal Mach-O files support i386 and big-endian 32-bit PowerPC slices. Import stubs and direct calls get names from the indirect symbol table. Verification checks source in batches, with byte comparisons per function and for the whole image. The 32 MiB aggregate code limit is gone. Two generated x86-64 images with 33 MiB code sections (one dense, one mostly fill) round-tripped through the CLI. The dense case had 4,325,376 instructions and peaked at about 1.2 GiB during decompilation and 351 MiB during compilation in a release build.
+  - [ ] Add ARM64EC support for x64 PE files with ARM64 code ranges. The existing corpus has no example.
   - [ ] AArch64 encodings newer than the Ghidra specification (FEAT_LSUI `ldtp`/`sttp`, FEAT_CMPBR `cb<cc>`, SME2 and SVE2.1 multi-vector loads, LRCPC3 SIMD `stlur`/`ldapur`, FP8) are `.byte`/`.inst`, and some reserved encodings (MTE `addg`/`subg`, all-ones logical immediates) decode; SVE aliases (`mov` for `cpy`/`dup`/`sel`, `orr` for `orn`) and FEAT_MOPS `setp*` names differ from objdump's. x86 raw images are decoded linearly from their first byte, so data in code can put instructions out of step until a known function start.
   - [x] Time on large inputs: x86 PE and ELF functions are built and checked on up to 8 threads (`common::par_map`; one thread where there are none, as in wasm), SSA renaming, phi inputs, dead-move folding and a PE's whole-file check are linear, a lifted ELF is checked from its text with its AST dropped, byte lists of 1 KiB or more are held a byte each (`Value::Bytes`, read and printed as the `Int` list it stands for), and the lexer reads plain byte lists straight from the text (about 340 MB/s; a 32 MiB UEFI capsule's 470 MB source compiles in 15 s, not 36, mostly LZMA). Forwarded register values substitute in a fixed order, so x86 output no longer varies from run to run. Corpus, 610 files over 10 MB (all 355 over 50 MB, 250 sampled below): steps over 120 s 15 → 0 (storcli.efi 13 MB: over 20 min → 90–105 s under load; i386 ELFs of 130–310 MB that are mostly trailing data: 160–240 s and 22–32 GB → 4–6 s and under 3.5 GB), peak 32 → 12 GB, total decompile time 12,765 → 5,363 s, every file round-trips, and text identical where the code didn't change otherwise.
-  - [ ] The AST itself (a 144-byte `Stmt` plus two allocations per instruction) and the parser's token list (56 bytes a token, all held at once) are now most of what's left on large images: an 82 MB x86-64 ELF with 49 MB of code peaks at 10 GB to decompile and 9 GB to compile, storcli.efi at 11 GB. A 10 MB run of data storcli.efi's call graph leaves as one "function" is lifted serially (about 70 s of its time). A target called once after a call that doesn't return stays inside the previous function.
+  - [x] The parser lexes on demand and discards consumed tokens. It borrows container metadata and trims statement vectors. For immediate lowering, `parse_for_lowering` coalesces fully pinned assembly bodies when the format and frame rules permit it. The ordinary parser still keeps every statement for editing. In development builds, compiling 10,000 generated functions of 100 instructions each reduced peak memory from 440 to 73 MiB for pinned assembly and from 819 to 285 MiB for assignments. Both outputs matched byte for byte.
+  - [ ] Repeat the large ELF and PE corpus measurements with the new parser. The full editing AST and a single large function can still dominate peak memory. In the earlier run a 10 MB data region in `storcli.efi` was lifted as one function. Recognising more non-returning calls could improve function boundaries.
 
 ## Beyond v1
 

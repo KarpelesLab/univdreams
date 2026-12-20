@@ -15,38 +15,28 @@ Most decompilers paraphrase. They lose the choices a compiler made — register 
 
 ## Status
 
-**The headline property is working and defended on every push, for every format:**
+This README describes `master`. See the [changelog](CHANGELOG.md) for the features in each release.
 
+The round-trip tests compare the rebuilt file with the input, including headers, code, padding and signature blobs. The amount of recovered structure depends on the target. A function can contain expressions, control flow, assembly with pinned bytes, or a mixture. Unrecognised regions stay in `@raw` blocks.
+
+Try the full pipeline on a committed fixture.
+
+```bash
+cargo run --bin ud -- decompile testdata/hello-clang-macho-x86_64 -o /tmp/hello.ud
+cargo run --bin ud -- compile /tmp/hello.ud -o /tmp/hello.rebuilt
+cmp testdata/hello-clang-macho-x86_64 /tmp/hello.rebuilt
 ```
-lower_to_{elf,pe,macho,raw}(parse(decompile_to_text(bin)))   ==   bin-bytes
-```
 
-For every committed fixture, the entire file — headers, segment / section tables, every section's content, every interstitial padding gap, and code-signature blobs — round-trips through the `.ud` source language byte-identically. The corpus covers 15 binaries totalling roughly **490 KB**, plus the 420 KB `wmpcdcs8-mpg4c32.dll` (Windows msmpeg4 codec) as an opt-in external fixture.
+- **Native code.** The x86 lifter recovers expressions, stack variables, calls, branches, loops and switches. DWARF supplies typed signatures where available. On x86 ELF and PE files, `#[inferred]` marks signatures estimated from register and stack accesses. The [source language guide](docs/source-language.md#inferred-x86-signatures) explains how to read them.
+- **Firmware.** The default `sleigh` feature embeds processor specifications for disassembly. The CLI can recognise CPUs and estimate load addresses in headerless images. Containers expose individual payloads as nested sections.
+- **Large inputs.** The parser reads tokens on demand. For immediate compilation, `ud compile` uses `parse_for_lowering` to combine the bytes of eligible functions made entirely of pinned assembly. Use `parse` to keep instruction text and individual statements for editing or inspection.
+- **Validation.** CI runs tests, rustfmt, Clippy, documentation builds and a Rust 1.89 compatibility check. The [browser playground](https://karpeleslab.github.io/univdreams/) runs the WebAssembly build.
 
-What's working today:
-
-- **Byte-identical round-trip** across ELF64, PE/COFF, thin Mach-O (x86-64 + arm64), and 16-bit Windows NE, plus 6502 raw images and EVM contract bytecode.
-- **Architectures**: x86-64 + i386 via `iced-x86`, AArch64 (decode + lift), 6502 (full assembler + disassembler), eBPF / Solana SBF, EVM (decoder + assembler through Fusaka: `PUSH0`, transient storage, `MCOPY`, `CLZ`).
-- **Structured statement lifting**, not just `@asm()` dumps: `if`/`switch`/`goto`, register-named locals, `dword ptr [global] = expr` stores, `lea`-as-`&` address-of, `sub_foo(arg_8, arg_c)` calls with stdcall/cdecl push-chain folding, `tail_F(args)` for tail-jmps, prologue/epilogue auto-generation, SSA expression composition.
-- **PE / Mach-O readability** comparable to Ghidra's Headers + Memory Map + Symbol Table + Listing panes: structural decode of load commands (`LC_SEGMENT_64`, `LC_SYMTAB`, `LC_MAIN`, `LC_BUILD_VERSION`, `LC_LOAD_DYLIB`, etc.), inline disassembly comments, IAT-resolved imports (`GetDriverModuleHandle(arg_c)`).
-- **DWARF reader** for typed function signatures (parameters and return type from `.debug_info`).
-- **Function discovery** layered across `.symtab`, `.dynsym`, `.eh_frame`, PE export table, byte-pattern signatures (CRT helpers), and size-filling for unsymbolised binaries.
-- **WASM playground** at <https://karpeleslab.github.io/univdreams/> running the full pipeline in-browser.
-- **250 tests across 17 crates**, fmt + clippy + tests defended on every push.
-
-What's not done yet:
-
-- Higher-level decompilation: loops as `for`/`while` rather than `goto`, struct-field naming from offset patterns, type recovery from access patterns when DWARF is absent.
-- libc / Win32 / Foundation runtime signature DBs beyond the current CRT-helper set.
-- Fat (universal) Mach-O wrappers; 32-bit Mach-O.
-- Mach-O code-signature regeneration after edits (currently the signature blob rides as opaque bytes — editing the source breaks the signature, same as any binary edit).
-- Edit semantics: `@asm` edits whose re-encoded length changes don't yet warn.
-
-See [docs/roadmap.md](docs/roadmap.md) for what's done in detail and what's next.
+The [roadmap](docs/roadmap.md) tracks remaining work, including composite types, broader runtime signatures and length-changing native edits. Preserve an original binary when editing signed files. The compiler retains existing signature bytes and cannot regenerate a valid signature for changed code.
 
 ## What it does today
 
-Decompile a binary to canonical `.ud` source:
+An abbreviated PE listing shows the lifted control flow.
 
 ```bash
 $ ud decompile testdata/external/wmpcdcs8-mpg4c32.dll
@@ -58,7 +48,7 @@ $ ud decompile testdata/external/wmpcdcs8-mpg4c32.dll
     build: { … coff, sections, optional_header, padding, file_size … },
 }
 
-fn DriverProc() #[abi="stdcall", autogen_pro] {
+fn DriverProc(…) #[abi="stdcall", …] {
     let arg_8: u32;
     let arg_c: u32;
     let arg_10: u32;
@@ -96,52 +86,30 @@ label_2288:
 }
 ```
 
-Compare the same idea for Mach-O:
+For Mach-O, the indirect symbol table names import stubs and the calls that target them. These excerpts come from `testdata/hello-clang-macho-x86_64`. The addresses on the functions are file offsets.
 
-```bash
-$ ud decompile testdata/hello-clang-macho-x86_64
-@module {
-    arch: "x86_64", abi: "macho", format: "macho", …
-    build: {
-        commands: [
-            { cmd: 0x19, segment: { name: "__TEXT", sections: [
-                { name: "__text",   addr: 0x100000470, size: 0x23, … },
-                { name: "__stubs",  addr: 0x100000494, … },
-                { name: "__cstring", … },
-            ] } },
-            { cmd: 0xe, dylinker: { name: "/usr/lib/dyld", … } },
-            { cmd: 0x1b, uuid: "E567B4F0-B55D-3028-B141-EA1067085478" },
-            { cmd: 0x80000028, main: { entryoff: 0x470, stacksize: 0 } },
-            { cmd: 0xc, dylib: { name: "/usr/lib/libSystem.B.dylib", … } },
-            …
-        ],
-    },
+```ud
+@addr(0x470)
+fn _main() {
+    …
+    @asm("call _puts", [0xe8, 0x09, 0x00, 0x00, 0x00])
+    …
 }
 
-// ── symbols ── (decoded from LC_SYMTAB; informational, not round-trip source)
-// 0x0000000100000470  SECT EXT        sect=1  _main
-// 0x0000000000000000  UNDF EXT        sect=0  _puts
-
-// ── disassembly of __text @ 0x100000470 (35 bytes) ──
-// 0x0000000100000470  55                        push rbp
-// 0x0000000100000471  48 89 e5                  mov rbp,rsp
-// 0x0000000100000474  48 83 ec 10               sub rsp,10h
-// 0x0000000100000478  c7 45 fc 00 00 00 00      mov dword ptr [rbp-4],0
-// 0x000000010000047f  48 8d 3d 14 00 00 00      lea rdi,[10000049Ah]
-// 0x0000000100000486  e8 09 00 00 00            call 0000000100000494h
-// 0x000000010000048b  31 c0                     xor eax,eax
-// 0x000000010000048d  48 83 c4 10               add rsp,10h
-// 0x0000000100000491  5d                        pop rbp
-// 0x0000000100000492  c3                        ret
+@addr(0x494)
+fn _puts() {
+    @asm("jmp qword ptr [100001000h]", [0xff, 0x25, 0x66, 0x0b, 0x00, 0x00])
+}
 ```
 
-Recompile the same `.ud` source back to a byte-identical binary:
+Run the source round trip and compare the rebuilt file in one command.
 
 ```bash
-$ ud roundtrip --through-source testdata/external/wmpcdcs8-mpg4c32.dll \
-    --out /tmp/mpg4c32.rebuilt
-source round-trip ok: testdata/external/wmpcdcs8-mpg4c32.dll == /tmp/mpg4c32.rebuilt (420240 bytes)
+$ ud roundtrip --through-source testdata/hello-clang-macho-x86_64 --out /tmp/hello.rebuilt
+source round-trip ok: testdata/hello-clang-macho-x86_64 == /tmp/hello.rebuilt (8440 bytes)
 ```
+
+For automated checks, use `cmp` as in the first example. The CLI prints the first differing offset on a mismatch and still exits successfully.
 
 EVM contracts lift to functions over named stack slots — internal calls, storage variables named after their public getters, `require`, events. Here is mainnet WETH9's `withdraw`, fetched by address (each statement's pinned byte list elided):
 
@@ -184,19 +152,25 @@ Lifted statements are editable: change `require((v3 >= arg0))` to `require((v3 >
 
 ## Targets
 
-| Tier | Format | Architectures | Status |
-|------|--------|---------------|--------|
-| **v1 (working)** | ELF64 | x86-64 (SysV), x86 (32-bit), aarch64 | ✅ whole-binary source round-trip; DWARF; structured lifts |
-| **v1 (working)** | PE/COFF | x86-64, x86 (Windows MSVC + MinGW) | ✅ whole-binary source round-trip; imports + signatures |
-| **v1 (working)** | Mach-O (thin) | x86-64, arm64 (macOS) | ✅ whole-binary source round-trip; Ghidra-style listing |
-| **v1 (working)** | NE | x86-16 (Windows 1.x–3.x) | ✅ whole-binary source round-trip; Ghidra-style listing (imports, exports, 16-bit disasm) — structured lifting pending |
-| **v1 (working)** | raw / flat | 6502 (Apple I / WozMon) | ✅ round-trip + lift |
-| **v1 (working)** | EVM bytecode | EVM (solc / vyper output, any chain) | ✅ whole-contract source round-trip; lifted to functions / expressions / `if`-`while` / `require` (internal calls and frames recovered), editable statements recompiled with whole-contract relocation; selector-dispatcher functions (solc and Vyper, including Vyper ≥0.3.10's hash-table dispatchers) named from an ABI signature table; EIP-1167 clones shown as proxies; creation code with its runtime decompiled as a nested section, as are a factory's embedded child initcode and ERC-5202 blueprints; CODECOPY data + CBOR metadata split out |
-| 2 | Mach-O fat | universal binaries | demux to thin first |
-| 2 | ARM / Thumb | 32-bit ARM | not yet |
-| 3 | High-level lifting | loops, types, struct fields | partial — see roadmap |
+| Format | Coverage |
+|---|---|
+| ELF32 and ELF64 | Both byte orders, relocatable objects, executables and libraries. Structured x86 lifting, AArch64, eBPF and Solana SBF, plus disassembly for ARM/Thumb, MIPS, PowerPC and other architectures. |
+| PE/COFF and Windows NE | x86 PE lifting, ARM64 and other PE instruction listings, 16-bit NE segments, imports and exports. |
+| Thin and universal Mach-O | x86-64, arm64, arm64e, i386 and big-endian 32-bit PowerPC. The default `sleigh` feature enables PowerPC disassembly. Each universal slice has its own section. |
+| Firmware and archives | Intel HEX, S-records, TI-TXT, Cypress CYACD v1, TI C28x and C6000 boot tables, UEFI, coreboot, DFU, UF2, ZIP and [other containers](docs/source-language.md#firmware-containers). |
+| Raw images | 6502 lifting and instruction listings for supported native and SLEIGH targets. The CLI accepts an explicit CPU and load address. |
+| EVM | Editable lifted Solidity and Vyper bytecode, selector dispatch, internal calls, creation code and embedded contracts. |
+| WebAssembly | Module sections and instruction listings. |
 
-The v1 complexity bar reached: **scalar code from gcc / clang / MSVC / MinGW with or without debug info**. Auto-vectorization, LTO/PGO, hand-tuned asm, and packed binaries are explicit non-goals for v1.
+### Headerless firmware
+
+```bash
+ud guess-arch -v firmware.bin
+ud decompile firmware.bin -o firmware.ud
+ud decompile firmware.bin --arch thumb --load-addr 0x08004000 -o override.ud
+```
+
+A little-endian Cortex-M vector table can identify Thumb and the reset handler even in a small image. The detector assumes at least one handler lies in the first 4 KiB of the image. On supported 32- and 64-bit CPUs, distinct absolute pointers to strings can also identify a page-aligned base. The CLI reports the evidence when it makes a guess. Check the result against the board's memory map. An explicit `--load-addr` always wins, including zero. Use `--arch none` to keep a headerless image as bytes.
 
 ## Use cases driving the design
 
@@ -227,7 +201,7 @@ Rust. Reasoning, briefly:
 │   └── installers.md           # running Win32 installers under `ud analyze --monitor`
 └── src/                        # one crate, one module per subsystem
     ├── common/                 # shared types: VAddr, Result, byte helpers
-    ├── format/                 # ELF64 + PE/COFF + thin Mach-O + NE + raw + EVM readers + writers (byte-identical)
+    ├── format/                 # binary formats, firmware containers and compression codecs
     ├── arch/
     │   ├── codec/              # the arch-codec trait + registry every backend implements
     │   ├── x86/                # x86 decode + lift + Intel formatter + assembler
@@ -235,8 +209,9 @@ Rust. Reasoning, briefly:
     │   ├── mos6502/            # 6502 decode + lift + assembler
     │   ├── bpf/                # eBPF / Solana SBF decode + lift
     │   └── evm/                # EVM decode + assembler + keccak-256
+    ├── sleigh/                 # processor specification parser and instruction decoder
     ├── ir/                     # Function, BasicBlock, Terminator (generic over arch)
-    ├── analysis/               # function discovery (symtab / eh_frame / signatures)
+    ├── analysis/               # function discovery, CPU and load-address detection
     ├── signatures/             # byte-pattern DB (CRT helpers) + EVM ABI selector / event / slot names
     ├── debug/                  # DWARF reader → typed signatures
     ├── ast/                    # .ud AST + canonical pretty-printer
@@ -256,7 +231,7 @@ cargo build
 # Run end-to-end byte-identical round-trip on the test corpus
 cargo test
 
-# Decompile any supported binary to .ud (auto-detects ELF / PE / Mach-O / EVM / 6502)
+# Decompile a supported binary to .ud
 cargo run --bin ud -- decompile path/to/binary
 
 # Fetch + decompile an on-chain program: Solana by program ID, EVM by address
@@ -266,10 +241,10 @@ cargo run --bin ud -- solana <program-id>
 cargo run --bin ud -- evm 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2
 cargo run --bin ud -- evm <0x…64-hex-digit deployment tx hash>
 
-# Source round-trip: decompile → emit → parse → lower → check byte-equality
-cargo run --bin ud -- roundtrip --through-source path/to/binary
+# Round-trip a native fixture through source and check byte equality
+cargo run --bin ud -- roundtrip --through-source testdata/hello-clang-macho-x86_64 --out /tmp/hello.rebuilt
 
-# Verify an .ud file's @asm lines decode to canonical Intel-syntax form
+# Check pinned x86-64 assembly against its bytes
 cargo run --bin ud -- verify path/to/file.ud
 ```
 
