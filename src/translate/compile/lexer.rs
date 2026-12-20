@@ -163,6 +163,7 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
 
 /// A token at a time, folding byte lists and pinned assembly so even
 /// a single very long list only requires one byte per element.
+#[derive(Clone)]
 pub(super) struct CompactLexer<'a> {
     lexer: Lexer<'a>,
     after_bracket: bool,

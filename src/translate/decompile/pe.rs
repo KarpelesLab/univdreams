@@ -161,7 +161,7 @@ fn failing_functions(ast: &UdFile, bytes: &[u8]) -> HashSet<u64> {
             },
             items: vec![Item::Function(f.clone())],
         };
-        let reparsed = crate::translate::compile::parse(&crate::ast::emit(&one));
+        let reparsed = crate::translate::compile::parse_for_lowering(&crate::ast::emit(&one));
         let lowered = reparsed.ok().and_then(|file| {
             let Some(Item::Function(g)) = file.items.into_iter().next() else {
                 return None;
@@ -213,8 +213,8 @@ fn whole_file_culprits(ast: &UdFile, bytes: &[u8]) -> Result<(), (HashSet<u64>, 
             .collect()
     };
     let text = crate::ast::emit(ast);
-    let parsed =
-        crate::translate::compile::parse(&text).map_err(|e| (HashSet::new(), e.to_string()))?;
+    let parsed = crate::translate::compile::parse_for_lowering(&text)
+        .map_err(|e| (HashSet::new(), e.to_string()))?;
     match crate::translate::compile::lower_to_pe(&parsed) {
         Ok(rebuilt) if rebuilt == bytes => Ok(()),
         Ok(rebuilt) => {

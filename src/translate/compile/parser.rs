@@ -44,6 +44,18 @@ pub fn parse(input: &str) -> Result<UdFile, ParseError> {
     Parser::new(input)?.parse_file()
 }
 
+/// Parse for immediate lowering to bytes. Functions consisting entirely
+/// of pinned `@asm` instructions can occupy a single statement with their
+/// concatenated bytes and empty text. This keeps a large disassembly from
+/// requiring a separate statement, string and byte vector per instruction.
+///
+/// Use [`parse`] for editing, emitting source, or checking assembly text.
+pub fn parse_for_lowering(input: &str) -> Result<UdFile, ParseError> {
+    let mut parser = Parser::new(input)?;
+    parser.for_lowering = true;
+    parser.parse_file()
+}
+
 struct Parser<'a> {
     src: &'a str,
     lexer: CompactLexer<'a>,
@@ -51,6 +63,7 @@ struct Parser<'a> {
     /// need one token, moves may need their entire line.
     tokens: VecDeque<Token>,
     previous_line: u32,
+    for_lowering: bool,
     /// Bit width captured from `@module.bits` once the module
     /// header is parsed. Drives the prologue/epilogue codec choice
     /// for byte encoding at parse time. Defaults to 32 so legacy
@@ -71,6 +84,7 @@ impl<'a> Parser<'a> {
             lexer,
             tokens,
             previous_line: 0,
+            for_lowering: false,
             bits: 32,
             open_stmts: Vec::new(),
         })
@@ -485,7 +499,7 @@ impl<'a> Parser<'a> {
                 Ok(Item::Comment(text))
             }
             TokenKind::At => self.parse_at_directive(scope),
-            TokenKind::Ident(ref name) if name == "fn" => self.parse_fn(None),
+            TokenKind::Ident(ref name) if name == "fn" => self.parse_fn(None, scope),
             other => Err(ParseError::Expected {
                 expected: "a top-level item (`@addr`, `@raw`, `@section`, `fn`, or `// comment`)"
                     .into(),
@@ -506,7 +520,7 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::LParen, "`(` after `@addr`")?;
                 let addr = self.expect_int("an integer address")?;
                 self.expect(&TokenKind::RParen, "`)` to close `@addr`")?;
-                self.parse_fn(Some(addr))
+                self.parse_fn(Some(addr), scope)
             }
             "raw" => {
                 self.expect(&TokenKind::LParen, "`(` after `@raw`")?;
@@ -636,7 +650,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_fn(&mut self, addr: Option<u64>) -> Result<Item, ParseError> {
+    fn parse_fn(&mut self, addr: Option<u64>, scope: &[Field]) -> Result<Item, ParseError> {
         let kw_tok = self.peek().clone();
         let kw = self.expect_ident("`fn`")?;
         if kw != "fn" {
@@ -698,7 +712,14 @@ impl<'a> Parser<'a> {
         // every other statement and end as soon as the next token
         // isn't another `let`.
         let locals = self.parse_local_decls()?;
-        let body = self.parse_stmt_list_until_rbrace()?;
+        let body = if self.for_lowering
+            && pinned_bytes_suffice(scope, &attrs)
+            && let Some(bytes) = self.pinned_body()?
+        {
+            vec![Stmt::asm("", bytes)]
+        } else {
+            self.parse_stmt_list_until_rbrace()?
+        };
         self.expect(&TokenKind::RBrace, "`}` to close function body")?;
 
         Ok(Item::Function(FnDecl {
@@ -709,6 +730,41 @@ impl<'a> Parser<'a> {
             locals,
             body,
         }))
+    }
+
+    /// Concatenate a complete body of two or more pinned instructions.
+    /// Probe with a copy of the lexer so even a late unpinned instruction,
+    /// mixed statement or syntax error gets the ordinary parser and
+    /// original statement indices. Commit only at the closing brace.
+    fn pinned_body(&mut self) -> Result<Option<Vec<u8>>, LexError> {
+        let TokenKind::Asm(first) = &self.peek().kind else {
+            return Ok(None);
+        };
+        if self.tokens.len() != 1 || first.1.is_empty() {
+            return Ok(None);
+        }
+        let mut lexer = self.lexer.clone();
+        let mut bytes = Vec::new();
+        let mut last_line = self.peek().line;
+        loop {
+            let tok = lexer.next_token()?;
+            match tok.kind {
+                TokenKind::Asm(asm) if !asm.1.is_empty() => {
+                    if bytes.is_empty() {
+                        bytes.extend_from_slice(&first.1);
+                    }
+                    bytes.extend_from_slice(&asm.1);
+                    last_line = tok.line;
+                }
+                TokenKind::RBrace if !bytes.is_empty() => {
+                    self.lexer = lexer;
+                    self.tokens[0] = tok;
+                    self.previous_line = last_line;
+                    return Ok(Some(bytes));
+                }
+                _ => return Ok(None),
+            }
+        }
     }
 
     /// Parse a contiguous run of `let NAME: TYPE [@reg];` lines.
@@ -2325,6 +2381,22 @@ fn module_bits(fields: &[crate::ast::Field]) -> Option<u32> {
         })
 }
 
+/// EVM compares lifted text with its pinned source, and x86 frame
+/// generation inspects instruction text looking for calls. Keep those
+/// functions in full even when lowering.
+fn pinned_bytes_suffice(scope: &[Field], attrs: &[crate::ast::Attribute]) -> bool {
+    let Some(format) = scope.iter().find(|f| f.name == "format") else {
+        return false;
+    };
+    let Value::String(format) = &format.value else {
+        return false;
+    };
+    matches!(format.as_str(), "elf" | "pe" | "macho" | "raw" | "wasm")
+        && !attrs
+            .iter()
+            .any(|a| matches!(a.key.as_str(), "autogen" | "autogen_pro" | "autogen_epi"))
+}
+
 /// The module fields of payload `name` in a container module's
 /// `build.parts`.
 fn container_part<'a>(module: &'a [Field], name: &str) -> Option<&'a [Field]> {
@@ -2970,6 +3042,92 @@ fn f() {
                 assert_eq!(line, 3);
             }
             other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn lowering_keeps_pinned_bytes_and_honours_edited_bytes() {
+        let src = r#"@module {format: "raw", load_addr: 0, build: {file_size: 4,},}
+@addr(0) fn f() {
+    @asm("text with a \"quote\"", [0x90])
+    @asm("pinned", [0x66, 0x90])
+    @asm("ret", [0xc3])
+}
+"#;
+        let edited = src.replace("0xc3", "0xcc");
+        for (s, last) in [(src, 0xc3), (edited.as_str(), 0xcc)] {
+            let full = parse(s).unwrap();
+            let compact = parse_for_lowering(s).unwrap();
+            let Item::Function(f) = &full.items[0] else {
+                panic!()
+            };
+            assert_eq!(f.body.len(), 3);
+            let Item::Function(f) = &compact.items[0] else {
+                panic!()
+            };
+            assert_eq!(f.body.len(), 1);
+            let expected = [0x90, 0x66, 0x90, last];
+            assert_eq!(
+                crate::translate::compile::lower_to_raw(&full).unwrap(),
+                expected
+            );
+            assert_eq!(
+                crate::translate::compile::lower_to_raw(&compact).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn lowering_follows_each_container_payload_format() {
+        let src = r#"@module {
+    format: "zip",
+    build: {parts: {a: {format: "raw",}, b: {format: "evm",},},},
+}
+@section("a", 0) { fn f() { @asm("a", [1]) @asm("b", [2]) } }
+@section("b", 0) { fn g() { @asm("a", [1]) @asm("b", [2]) } }
+"#;
+        let compact = parse_for_lowering(src).unwrap();
+        let Item::Section { items, .. } = &compact.items[0] else {
+            panic!()
+        };
+        let Item::Function(f) = &items[0] else {
+            panic!()
+        };
+        assert_eq!(f.body, [Stmt::asm("", vec![1, 2])]);
+        assert_eq!(compact.items[1], parse(src).unwrap().items[1]);
+    }
+
+    #[test]
+    fn lowering_keeps_mixed_and_text_dependent_bodies() {
+        let src = r#"@module {format: "elf",}
+fn f() {
+    @asm("first", [1])
+    @asm("next", [2])
+}
+"#;
+        for s in [
+            src.replace("elf", "evm"),
+            src.replace("f()", "f() #[autogen_pro]"),
+            src.replace("f()", "f() #[autogen_epi]"),
+            src.replace("f()", "f() #[autogen]"),
+            src.replace("[2]", "[]"),
+            src.replace("[2]", "[2,]"),
+            src.replace("\n}\n", "\n@asm(\"ret\")\n}\n"),
+            src.replace("\n}\n", "\nx = y [0x90]\n}\n"),
+        ] {
+            assert_eq!(parse_for_lowering(&s).unwrap(), parse(&s).unwrap(), "{s}");
+        }
+        for s in [
+            src.replace("[2]", "[999]"),
+            src.replace("[2]", "[?]"),
+            src.replace("\n}\n", "\n@asm(\"ret\", [0xc3\n"),
+        ] {
+            assert_eq!(
+                parse_for_lowering(&s).unwrap_err().to_string(),
+                parse(&s).unwrap_err().to_string(),
+                "{s}"
+            );
         }
     }
 

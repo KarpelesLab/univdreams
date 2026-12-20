@@ -44,5 +44,5 @@ pub use lower_ne::{NeLowerError, lower_to_ne};
 pub use lower_pe::{PeLowerError, lower_pe_function, lower_to_pe};
 pub use lower_raw::{RawLowerError, lower_to_raw};
 pub use lower_wasm::{WasmLowerError, lower_to_wasm};
-pub use parser::{ParseError, parse};
+pub use parser::{ParseError, parse, parse_for_lowering};
 pub use verify::{AsmLocation, AsmWarning, verify_asm};

@@ -1515,7 +1515,7 @@ fn rebuild(elf: &Elf64File, map: &FunctionMap, ast: &UdFile) -> Rebuilt {
 /// [`rebuild`] from the source text.
 fn rebuild_text(elf: &Elf64File, map: &FunctionMap, text: &str) -> Rebuilt {
     use crate::translate::compile::{ElfLowerError, LowerError};
-    let parsed = match crate::translate::compile::parse(text) {
+    let parsed = match crate::translate::compile::parse_for_lowering(text) {
         Ok(parsed) => parsed,
         Err(e) => {
             return Rebuilt::Failed {

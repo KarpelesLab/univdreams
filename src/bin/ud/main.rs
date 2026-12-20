@@ -1275,7 +1275,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             });
             let text = std::fs::read_to_string(&input)
                 .with_context(|| format!("read {}", input.display()))?;
-            let ast = univdreams::translate::compile::parse(&text)
+            let ast = univdreams::translate::compile::parse_for_lowering(&text)
                 .with_context(|| format!("parse {}", input.display()))?;
             // The AST owns its strings: the text can go before lowering.
             drop(text);
