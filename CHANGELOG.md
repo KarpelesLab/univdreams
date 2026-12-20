@@ -8,6 +8,46 @@ Until we hit `1.0.0`, minor-version bumps signal intentional API breakage.
 
 ## [Unreleased]
 
+## [0.7.0](https://github.com/KarpelesLab/univdreams/compare/v0.6.0...v0.7.0) - 2026-12-20
+
+### Documentation
+
+- refresh target coverage, roadmap and round-trip examples
+
+### Mach-O
+
+- check source in batches and disassemble past 32 MiB
+- decode, disassemble and rebuild i386 and big-endian PowerPC slices
+- name import stubs and calls from the indirect symbol table
+
+### Cli
+
+- exercise firmware and universal Mach-O decoders in source round trips
+
+### Compile
+
+- keep fully pinned functions as one byte buffer when lowering
+- borrow payload metadata and raw blocks, trim spare AST capacity
+- lex .ud on demand and drop consumed tokens
+
+### Containers
+
+- preserve TI ASCII-Hex framing and layout around boot tables
+- decode and rebuild TI C28x and C6000 ROM boot tables
+- decompile Cypress CYACD flash rows and rebuild their checksums
+
+### Raw
+
+- infer page-aligned image bases from Cortex-M vectors and string pointers
+
+### Verify
+
+- resolve Mach-O x86-64 operands at virtual addresses and check named branches
+
+### X86
+
+- recover argument types from register and stack accesses without DWARF
+
 ## [0.6.0](https://github.com/KarpelesLab/univdreams/compare/v0.5.1...v0.6.0) - 2026-12-01
 
 ### Documentation
