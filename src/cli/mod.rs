@@ -10,23 +10,15 @@ pub mod solana;
 use std::path::Path;
 
 use crate::common::{Error, Result, assert_bytes_equal};
-use crate::translate::compile::AsmWarning;
+use crate::translate::compile::{self, AsmWarning};
 
 /// Run the round-trip pipeline on `input`, write the result to `output`,
 /// and verify byte-equality with the input.
 ///
-/// The pipeline routes by detected format:
-///
-/// * **ELF64-LE** is parsed via [`crate::format::elf::Elf64File`] and re-emitted.
-///   This actually exercises the format reader/writer, so any drift in
-///   either path is caught here.
-/// * **Anything else** (32-bit ELF, PE, Mach-O, raw bytes) falls through
-///   to a byte-copy. The round-trip contract still holds — it's just the
-///   trivial identity until we grow support.
-///
-/// The shape of this function will not change as later phases replace
-/// `pipeline_bytes` with real decompile-then-compile logic. The contract
-/// is "input bytes equal output bytes or you get an error", forever.
+/// This checks the format readers and writers for ELF, NE, PE, thin
+/// Mach-O and WebAssembly. Other inputs pass through unchanged.
+/// Use [`roundtrip_through_source`] to exercise the source language,
+/// including firmware containers and raw images.
 pub fn roundtrip(input: &Path, output: &Path) -> Result<()> {
     let bytes = std::fs::read(input).map_err(|source| Error::Io {
         path: input.to_path_buf(),
@@ -157,10 +149,46 @@ pub enum SourceRoundTripError {
     WasmLower(#[from] crate::translate::compile::WasmLowerError),
     #[error(transparent)]
     EvmLower(#[from] crate::translate::compile::EvmLowerError),
+    #[error(transparent)]
+    ContainerLower(#[from] crate::translate::compile::ContainerLowerError),
 }
 
-/// Run `input` through the full source pipeline:
-/// decompile → text → parse → verify_asm → lower_to_elf → write.
+/// Keep the original file as the comparison target. In particular, EVM
+/// hex text must keep its framing, so only binary EVM is lifted here.
+fn decompile_for_roundtrip(
+    bytes: &[u8],
+) -> std::result::Result<crate::ast::UdFile, SourceRoundTripError> {
+    use crate::format::{elf, evm, macho, ne, pe, raw, wasm};
+    use crate::translate::decompile::{self, container, raw::RawLayout};
+
+    Ok(if elf::is_elf64_le(bytes) {
+        decompile::decompile(&elf::Elf64File::parse(bytes)?)?
+    } else if ne::is_ne(bytes) {
+        // NE and PE share the MZ header. Test NE first.
+        decompile::decompile_ne(&ne::NeFile::parse(bytes)?)
+    } else if pe::is_pe(bytes) {
+        decompile::decompile_pe(&pe::PeFile::parse(bytes)?)
+    } else if macho::is_thin_macho(bytes) {
+        decompile::decompile_macho(&macho::MachoFile::parse(bytes)?)
+    } else if wasm::is_wasm(bytes) {
+        decompile::decompile_wasm(&wasm::WasmFile::parse(bytes)?)
+    } else if container::looks_like_container(bytes)
+        && let Some(ast) = decompile::decompile_container(bytes, None)
+    {
+        ast
+    } else if evm::looks_like_evm(bytes) {
+        decompile::decompile_evm(bytes)
+    } else if crate::analysis::load_addr::cortex_m(bytes).is_none()
+        && let Some(load_addr) = raw_6502_load_addr(bytes)
+    {
+        decompile::decompile_raw_6502(&raw::RawImage::new(bytes.to_vec(), load_addr))?
+    } else {
+        RawLayout::detect(bytes, None, None).decompile(bytes)
+    })
+}
+
+/// Decompile `input` to source text, parse it, verify pinned assembly
+/// and rebuild the binary using the format declared in the source.
 ///
 /// Always emits the rebuilt binary. Verification warnings are collected
 /// in the report and don't fail the call. Byte differences between input
@@ -172,83 +200,23 @@ pub fn roundtrip_through_source(
 ) -> std::result::Result<SourceRoundTripReport, SourceRoundTripError> {
     let input_bytes = std::fs::read(input).map_err(SourceRoundTripError::Io)?;
 
-    let (text, warnings, rebuilt) = if crate::format::elf::is_elf64_le(&input_bytes) {
-        let elf = crate::format::elf::Elf64File::parse(&input_bytes)?;
-        let ast = crate::translate::decompile::decompile(&elf)?;
-        let text = crate::ast::emit(&ast);
-        let parsed = crate::translate::compile::parse(&text)
-            .map_err(|e| SourceRoundTripError::Parse(e.to_string()))?;
-        let warnings = crate::translate::compile::verify_asm(&parsed);
-        let rebuilt = crate::translate::compile::lower_to_elf(&parsed)?;
-        (text, warnings, rebuilt)
-    } else if crate::format::ne::is_ne(&input_bytes) {
-        // Before PE: NE and PE share the `MZ` header and `is_pe` only
-        // checks that, so NE has to win the dispatch.
-        let ne = crate::format::ne::NeFile::parse(&input_bytes)?;
-        let ast = crate::translate::decompile::decompile_ne(&ne);
-        let text = crate::ast::emit(&ast);
-        let parsed = crate::translate::compile::parse(&text)
-            .map_err(|e| SourceRoundTripError::Parse(e.to_string()))?;
-        let warnings = crate::translate::compile::verify_asm(&parsed);
-        let rebuilt = crate::translate::compile::lower_to_ne(&parsed)?;
-        (text, warnings, rebuilt)
-    } else if crate::format::pe::is_pe(&input_bytes) {
-        let pe = crate::format::pe::PeFile::parse(&input_bytes)?;
-        let ast = crate::translate::decompile::decompile_pe(&pe);
-        let text = crate::ast::emit(&ast);
-        let parsed = crate::translate::compile::parse(&text)
-            .map_err(|e| SourceRoundTripError::Parse(e.to_string()))?;
-        let warnings = crate::translate::compile::verify_asm(&parsed);
-        let rebuilt = crate::translate::compile::lower_to_pe(&parsed)?;
-        (text, warnings, rebuilt)
-    } else if crate::format::macho::is_thin_macho(&input_bytes) {
-        let macho = crate::format::macho::MachoFile::parse(&input_bytes)?;
-        let ast = crate::translate::decompile::decompile_macho(&macho);
-        let text = crate::ast::emit(&ast);
-        let parsed = crate::translate::compile::parse(&text)
-            .map_err(|e| SourceRoundTripError::Parse(e.to_string()))?;
-        let warnings = crate::translate::compile::verify_asm(&parsed);
-        let rebuilt = crate::translate::compile::lower_to_macho(&parsed)?;
-        (text, warnings, rebuilt)
-    } else if crate::format::wasm::is_wasm(&input_bytes) {
-        let wasm = crate::format::wasm::WasmFile::parse(&input_bytes)?;
-        let ast = crate::translate::decompile::decompile_wasm(&wasm);
-        let text = crate::ast::emit(&ast);
-        let parsed = crate::translate::compile::parse(&text)
-            .map_err(|e| SourceRoundTripError::Parse(e.to_string()))?;
-        let warnings = crate::translate::compile::verify_asm(&parsed);
-        let rebuilt = crate::translate::compile::lower_to_wasm(&parsed)?;
-        (text, warnings, rebuilt)
-    } else if crate::format::evm::looks_like_evm(&input_bytes) {
-        // Headerless, so after every format with a magic number and
-        // before the 6502 heuristic (which accepts almost anything).
-        let ast = crate::translate::decompile::decompile_evm(&input_bytes);
-        let text = crate::ast::emit(&ast);
-        let parsed = crate::translate::compile::parse(&text)
-            .map_err(|e| SourceRoundTripError::Parse(e.to_string()))?;
-        let warnings = crate::translate::compile::verify_asm(&parsed);
-        let rebuilt = crate::translate::compile::lower_to_evm(&parsed)?;
-        (text, warnings, rebuilt)
-    } else if let Some(load_addr) = raw_6502_load_addr(&input_bytes) {
-        let image = crate::format::raw::RawImage::new(input_bytes.clone(), load_addr);
-        let ast = crate::translate::decompile::decompile_raw_6502(&image)?;
-        let text = crate::ast::emit(&ast);
-        let parsed = crate::translate::compile::parse(&text)
-            .map_err(|e| SourceRoundTripError::Parse(e.to_string()))?;
-        let warnings = crate::translate::compile::verify_asm(&parsed);
-        let rebuilt = crate::translate::compile::lower_to_raw(&parsed)?;
-        (text, warnings, rebuilt)
-    } else {
-        // Nothing recognised it: opaque bytes, which always round-trip.
-        let ast = crate::translate::decompile::decompile_raw_opaque(&input_bytes, "unknown", 0);
-        let text = crate::ast::emit(&ast);
-        let parsed = crate::translate::compile::parse(&text)
-            .map_err(|e| SourceRoundTripError::Parse(e.to_string()))?;
-        let warnings = crate::translate::compile::verify_asm(&parsed);
-        let rebuilt = crate::translate::compile::lower_to_raw(&parsed)?;
-        (text, warnings, rebuilt)
+    let text = crate::ast::emit_owned(decompile_for_roundtrip(&input_bytes)?);
+    // Keep individual statements for verification, but release the source
+    // text before lowering large images.
+    let parsed = compile::parse(&text).map_err(|e| SourceRoundTripError::Parse(e.to_string()))?;
+    drop(text);
+    let warnings = compile::verify_asm(&parsed);
+    // Preserve the format-specific error variants for existing callers.
+    let rebuilt = match compile::lower_container::module_str(&parsed.module, "format") {
+        Some("elf") => compile::lower_to_elf(&parsed)?,
+        Some("ne") => compile::lower_to_ne(&parsed)?,
+        Some("pe") => compile::lower_to_pe(&parsed)?,
+        Some("macho") => compile::lower_to_macho(&parsed)?,
+        Some("wasm") => compile::lower_to_wasm(&parsed)?,
+        Some("evm") => compile::lower_to_evm(&parsed)?,
+        Some("raw") => compile::lower_to_raw(&parsed)?,
+        _ => compile::lower_any_owned(parsed)?,
     };
-    let _ = text; // kept for future debug surfacing
 
     std::fs::write(output, &rebuilt).map_err(SourceRoundTripError::Io)?;
 
@@ -305,8 +273,48 @@ mod tests {
     }
 
     #[test]
-    fn pipeline_passes_through_elf32() {
-        // Magic + ELFCLASS32 + ELFDATA2LSB → not ELF64, must byte-copy.
+    fn source_roundtrip_recognises_firmware_containers() {
+        let cyacd = b"0A71119A0201\r\n:01010200030102A650";
+        let ti = b"\x02\n10aa 0000 0000 0000 0000 0000 0000 0000 0000 003f 8000 0001 003f 8000 1234 0000\n\x03";
+        for (bytes, format) in [(cyacd.as_slice(), "cyacd"), (ti.as_slice(), "ti_boot")] {
+            let ast = decompile_for_roundtrip(bytes).unwrap();
+            assert_eq!(
+                compile::lower_container::module_str(&ast.module, "format"),
+                Some(format)
+            );
+            let parsed = compile::parse(&crate::ast::emit_owned(ast)).unwrap();
+            assert_eq!(compile::lower_any_owned(parsed).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn source_roundtrip_uses_thumb_vectors() {
+        let mut image = [0u8; 68];
+        for (word, v) in image.as_chunks_mut::<4>().0.iter_mut().zip([
+            0x2001_0000u32,
+            0x0800_4041,
+            0x0800_4043,
+            0x0800_4043,
+        ]) {
+            word.copy_from_slice(&v.to_le_bytes());
+        }
+        image[64..].copy_from_slice(&[0x70, 0x47, 0xfe, 0xe7]);
+        let ast = decompile_for_roundtrip(&image).unwrap();
+        assert_eq!(
+            compile::lower_container::module_str(&ast.module, "arch"),
+            Some("thumb")
+        );
+        let text = crate::ast::emit_owned(ast);
+        assert!(text.contains("load_addr: 0x8004000"), "{text}");
+        assert_eq!(
+            compile::lower_to_raw(&compile::parse(&text).unwrap()).unwrap(),
+            image
+        );
+    }
+
+    #[test]
+    fn pipeline_passes_through_invalid_elf32() {
+        // The ELF32 header is missing its version and header size.
         let mut bytes = vec![0u8; 64];
         bytes[..4].copy_from_slice(b"\x7fELF");
         bytes[4] = 1; // ELFCLASS32

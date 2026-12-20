@@ -280,7 +280,7 @@ impl Memory<'_> {
     }
 }
 
-fn module_str<'a>(module: &'a Module, name: &str) -> Option<&'a str> {
+pub(crate) fn module_str<'a>(module: &'a Module, name: &str) -> Option<&'a str> {
     module.fields.iter().find_map(|f| match &f.value {
         Value::String(s) if f.name == name => Some(s.as_str()),
         _ => None,

@@ -32,16 +32,14 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Run the full pipeline (decompile then compile) and verify byte-equality
-    /// with the input.
+    /// Rebuild a binary and compare it byte for byte with the input.
     ///
-    /// Without `--through-source`, routes through `ud-format-elf`'s
-    /// parse + write-to-vec — defends the format-level round-trip.
+    /// By default, exercise the ELF, PE, NE, thin Mach-O or WebAssembly
+    /// reader and writer. Other inputs pass through unchanged.
     ///
-    /// With `--through-source`, routes through the full source pipeline:
-    /// decompile → emit → parse → lower_to_elf. Surfaces verify-asm
-    /// warnings and a byte-diff offset when the result diverges; never
-    /// fails on warnings, only on hard pipeline errors.
+    /// With `--through-source`, decompile to text, parse it and compile
+    /// it back. Report assembly warnings and the first differing byte.
+    /// Warnings and mismatches do not change the exit code.
     Roundtrip {
         /// Input binary.
         input: PathBuf,
@@ -50,17 +48,15 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
 
-        /// Route through the source language (decompile → text → parse →
-        /// lower_to_elf) instead of the format-level path.
+        /// Use the source pipeline, including firmware and universal Mach-O.
         #[arg(long)]
         through_source: bool,
     },
 
     /// Decompile a binary to `.ud` source.
     ///
-    /// v0 emits one `fn` block per discovered function with `@asm("…")`
-    /// lines for every instruction. Padding between functions and
-    /// non-text sections aren't represented yet.
+    /// The source includes format metadata, functions, pinned instructions
+    /// and raw bytes for padding or unrecognised regions.
     Decompile {
         /// Input binary.
         input: PathBuf,
@@ -99,13 +95,12 @@ enum Command {
         no_verify: bool,
     },
 
-    /// Guess the CPU of headerless images from their instruction
-    /// statistics, as `ud decompile` does without `--arch`.
+    /// Guess the CPU of headerless images from vectors and instruction statistics.
     GuessArch {
         /// Input images.
         inputs: Vec<PathBuf>,
 
-        /// Print every candidate's score, not just the verdict.
+        /// Show candidate scores and any estimated load address with its evidence.
         #[arg(short, long)]
         verbose: bool,
 
@@ -115,23 +110,16 @@ enum Command {
         explain: Option<String>,
     },
 
-    /// Verify a `.ud` source file: parse, then check every `@asm`
-    /// line's text against the canonical form for its pinned bytes.
-    /// Warnings go to stderr; the exit code is non-zero only on
-    /// parse errors, not on warnings.
+    /// Parse a `.ud` file and check x86-64 assembly text against pinned bytes.
+    /// Warnings go to stderr and leave the exit code unchanged.
     Verify {
         /// `.ud` source file.
         input: PathBuf,
     },
 
-    /// Compile a `.ud` source file back to a binary. Dispatches on
-    /// the `@module.format` field — `"elf"` → ELF, `"pe"` → PE,
-    /// `"macho"` → Mach-O, `"evm"` → EVM bytecode, `"raw"` → raw image.
+    /// Compile a `.ud` source file to the binary format named by `@module.format`.
     ///
-    /// Editing the source between decompile and compile is the
-    /// supported workflow: PC-relative encoders (jmp, jcc, call,
-    /// switch) re-resolve at lower time so moving a function or
-    /// growing its body produces a working binary.
+    /// For containers, compile the nested payloads and rebuild the wrapper.
     Compile {
         /// `.ud` source file.
         input: PathBuf,
@@ -1056,7 +1044,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                         input.display()
                     );
                 }
-                Ok(univdreams::ast::emit(&layout.decompile(bytes)))
+                Ok(univdreams::ast::emit_owned(layout.decompile(bytes)))
             };
             let container = univdreams::format::elf::is_elf64_le(&bytes)
                 || univdreams::format::ne::is_ne(&bytes)
@@ -1174,7 +1162,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             {
                 // Intel HEX, S-records, gzip, …: the container's layout
                 // with each payload decompiled on its own.
-                univdreams::ast::emit(&ast)
+                univdreams::ast::emit_owned(ast)
             } else if given.is_some() {
                 // `--arch` was given for something that only looked
                 // like a container.
