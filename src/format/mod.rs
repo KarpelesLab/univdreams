@@ -8,7 +8,7 @@
 //!
 //! * [`elf`] — ELF32 / ELF64 (`Elf64File`).
 //! * [`pe`] — PE / COFF, PE32 and PE32+ (`PeFile`).
-//! * [`macho`] — thin 64-bit Mach-O (`MachoFile`).
+//! * [`macho`] — thin 32-/64-bit Mach-O (`MachoFile`).
 //! * [`ne`] — 16-bit Windows New Executable (`NeFile`).
 //! * [`evm`] — headerless EVM contract bytecode: compiler metadata
 //!   trailer, EIP-7702 delegation, hex-text input.

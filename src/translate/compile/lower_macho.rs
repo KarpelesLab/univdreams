@@ -1,5 +1,5 @@
 //! Lower a parsed `.ud` file whose `@module.format` says `"macho"`
-//! back to a thin 64-bit Mach-O image.
+//! back to a thin Mach-O image.
 //!
 //! Contract:
 //!
@@ -21,8 +21,8 @@ use crate::ast::{Field, Item, Module, UdFile, Value};
 use crate::format::macho::{
     BuildVersionTool, LC_BUILD_VERSION, LC_DYSYMTAB, LC_LOAD_DYLINKER, LC_MAIN, LC_SEGMENT_64,
     LC_SOURCE_VERSION, LC_SYMTAB, LC_UUID, LcBuildVersion, LcDylib, LcDylinker, LcDysymtab,
-    LcLinkeditData, LcMain, LcSourceVersion, LcSymtab, LcUuid, LoadCommand, MachHeader64,
-    Section64, Segment64, is_dylib_cmd, is_linkedit_data_cmd,
+    LcLinkeditData, LcMain, LcSourceVersion, LcSymtab, LcUuid, LoadCommand, MH_MAGIC_64,
+    MachHeader64, Section64, Segment64, is_dylib_cmd, is_linkedit_data_cmd,
 };
 
 /// Errors specific to the Mach-O lower path.
@@ -82,7 +82,7 @@ pub fn lower_to_macho(file: &UdFile) -> Result<Vec<u8>, MachoLowerError> {
     let arch = crate::translate::compile::module::resolve_arch_codec(&file.module)?;
     let build = build_block(&file.module)?;
     let header = read_header(build)?;
-    let commands = read_commands(build)?;
+    let commands = read_commands(build, &header)?;
     let padding = read_padding(build)?;
     let file_size = read_int(build, "file_size")?;
 
@@ -138,19 +138,24 @@ pub fn lower_to_macho(file: &UdFile) -> Result<Vec<u8>, MachoLowerError> {
         out[off..off + bytes.len()].copy_from_slice(bytes);
     }
 
-    // Header at offset 0.
-    let mut header_bytes = [0u8; 32];
-    write_header(&mut header_bytes, &header);
-    out[..32].copy_from_slice(&header_bytes);
-
-    // Load-command table starts at offset 32.
-    let mut cursor = 32usize;
+    let mut cursor = header.size() as usize;
+    let bad_layout = || MachoLowerError::WrongShape {
+        field: "commands".into(),
+        expected: "header and command bodies within the declared file size".into(),
+    };
+    header.write(out.get_mut(..cursor).ok_or_else(bad_layout)?);
     for cmd in &commands {
-        out[cursor..cursor + 4].copy_from_slice(&cmd.cmd.to_le_bytes());
-        out[cursor + 4..cursor + 8].copy_from_slice(&cmd.cmdsize.to_le_bytes());
-        let body_end = cursor + 8 + cmd.body.len();
-        out[cursor + 8..body_end].copy_from_slice(&cmd.body);
-        cursor += cmd.cmdsize as usize;
+        let end = cursor
+            .checked_add(cmd.cmdsize as usize)
+            .ok_or_else(bad_layout)?;
+        let dest = out.get_mut(cursor..end).ok_or_else(bad_layout)?;
+        if dest.len() != 8 + cmd.body.len() {
+            return Err(bad_layout());
+        }
+        header.put_word(dest, 0, cmd.cmd);
+        header.put_word(dest, 4, cmd.cmdsize);
+        dest[8..].copy_from_slice(&cmd.body);
+        cursor = end;
     }
 
     // Padding (interstitial alignment).
@@ -160,17 +165,6 @@ pub fn lower_to_macho(file: &UdFile) -> Result<Vec<u8>, MachoLowerError> {
     }
 
     Ok(out)
-}
-
-fn write_header(out: &mut [u8], h: &MachHeader64) {
-    out[0..4].copy_from_slice(&h.magic.to_le_bytes());
-    out[4..8].copy_from_slice(&h.cputype.to_le_bytes());
-    out[8..12].copy_from_slice(&h.cpusubtype.to_le_bytes());
-    out[12..16].copy_from_slice(&h.filetype.to_le_bytes());
-    out[16..20].copy_from_slice(&h.ncmds.to_le_bytes());
-    out[20..24].copy_from_slice(&h.sizeofcmds.to_le_bytes());
-    out[24..28].copy_from_slice(&h.flags.to_le_bytes());
-    out[28..32].copy_from_slice(&h.reserved.to_le_bytes());
 }
 
 fn build_block(module: &Module) -> Result<&[Field], MachoLowerError> {
@@ -198,19 +192,27 @@ fn read_header(build: &[Field]) -> Result<MachHeader64, MachoLowerError> {
             expected: "block".into(),
         });
     };
+    let magic = read_u32(fields, "magic")?;
     Ok(MachHeader64 {
-        magic: read_u32(fields, "magic")?,
+        magic,
         cputype: read_u32(fields, "cputype")?,
         cpusubtype: read_u32(fields, "cpusubtype")?,
         filetype: read_u32(fields, "filetype")?,
         ncmds: read_u32(fields, "ncmds")?,
         sizeofcmds: read_u32(fields, "sizeofcmds")?,
         flags: read_u32(fields, "flags")?,
-        reserved: read_u32(fields, "reserved")?,
+        reserved: if magic == MH_MAGIC_64 {
+            read_u32(fields, "reserved")?
+        } else {
+            0
+        },
     })
 }
 
-fn read_commands(build: &[Field]) -> Result<Vec<LoadCommand>, MachoLowerError> {
+fn read_commands(
+    build: &[Field],
+    header: &MachHeader64,
+) -> Result<Vec<LoadCommand>, MachoLowerError> {
     let value = lookup_field(build, "commands")?;
     let Value::List(items) = value else {
         return Err(MachoLowerError::WrongShape {
@@ -228,8 +230,13 @@ fn read_commands(build: &[Field]) -> Result<Vec<LoadCommand>, MachoLowerError> {
         };
         let cmd = read_u32(fields, "cmd")?;
         let cmdsize = read_u32(fields, "cmdsize")?;
-        let body = encode_command_body(cmd, fields)?;
-        out.push(LoadCommand { cmd, cmdsize, body });
+        let body = encode_command_body(cmd, fields, header)?;
+        let mut command = LoadCommand { cmd, cmdsize, body };
+        // An opaque command's body is already in file order.
+        if header.is_big_endian() && !fields.iter().any(|f| f.name == "body") {
+            command.swap_body();
+        }
+        out.push(command);
     }
     Ok(out)
 }
@@ -237,7 +244,11 @@ fn read_commands(build: &[Field]) -> Result<Vec<LoadCommand>, MachoLowerError> {
 /// Pick the body shape present on this command-block and
 /// re-serialize it. Exactly one of the recognised structured
 /// fields OR the opaque `body` may be present.
-fn encode_command_body(cmd: u32, fields: &[Field]) -> Result<Vec<u8>, MachoLowerError> {
+fn encode_command_body(
+    cmd: u32,
+    fields: &[Field],
+    header: &MachHeader64,
+) -> Result<Vec<u8>, MachoLowerError> {
     const STRUCTURED_KEYS: &[&str] = &[
         "segment",
         "symtab",
@@ -268,8 +279,14 @@ fn encode_command_body(cmd: u32, fields: &[Field]) -> Result<Vec<u8>, MachoLower
             match key {
                 "body" => read_byte_list(fields, "body"),
                 "segment" => {
-                    require_cmd(cmd, LC_SEGMENT_64, "segment")?;
-                    Ok(read_segment_block(fields)?.write_to_body())
+                    require_cmd(cmd, header.segment_kind(), "segment")?;
+                    read_segment_block(fields, cmd == LC_SEGMENT_64)?
+                        .encode(header.is_64())
+                        .map_err(|value| MachoLowerError::ValueOutOfRange {
+                            field: "segment address or size".into(),
+                            value,
+                            target: "u32",
+                        })
                 }
                 "symtab" => {
                     require_cmd(cmd, LC_SYMTAB, "symtab")?;
@@ -585,7 +602,7 @@ fn read_optional_byte_list(fields: &[Field], name: &str) -> Result<Vec<u8>, Mach
     read_byte_list(fields, name)
 }
 
-fn read_segment_block(cmd_fields: &[Field]) -> Result<Segment64, MachoLowerError> {
+fn read_segment_block(cmd_fields: &[Field], wide: bool) -> Result<Segment64, MachoLowerError> {
     let value = lookup_field(cmd_fields, "segment")?;
     let Value::Block(fields) = value else {
         return Err(MachoLowerError::WrongShape {
@@ -601,7 +618,7 @@ fn read_segment_block(cmd_fields: &[Field]) -> Result<Segment64, MachoLowerError
     let maxprot = read_u32(fields, "maxprot")?;
     let initprot = read_u32(fields, "initprot")?;
     let flags = read_u32(fields, "flags")?;
-    let sections = read_sections(fields)?;
+    let sections = read_sections(fields, wide)?;
     let nsects = u32::try_from(sections.len()).map_err(|_| MachoLowerError::ValueOutOfRange {
         field: "segment.sections.len".into(),
         value: sections.len() as u64,
@@ -622,7 +639,7 @@ fn read_segment_block(cmd_fields: &[Field]) -> Result<Segment64, MachoLowerError
     })
 }
 
-fn read_sections(seg_fields: &[Field]) -> Result<Vec<Section64>, MachoLowerError> {
+fn read_sections(seg_fields: &[Field], wide: bool) -> Result<Vec<Section64>, MachoLowerError> {
     let value = lookup_field(seg_fields, "sections")?;
     let Value::List(items) = value else {
         return Err(MachoLowerError::WrongShape {
@@ -650,7 +667,11 @@ fn read_sections(seg_fields: &[Field]) -> Result<Vec<Section64>, MachoLowerError
             flags: read_u32(fields, "flags")?,
             reserved1: read_u32(fields, "reserved1")?,
             reserved2: read_u32(fields, "reserved2")?,
-            reserved3: read_u32(fields, "reserved3")?,
+            reserved3: if wide {
+                read_u32(fields, "reserved3")?
+            } else {
+                0
+            },
         });
     }
     Ok(out)

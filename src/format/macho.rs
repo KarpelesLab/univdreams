@@ -1,7 +1,7 @@
 //! Mach-O reader and writer with byte-identical round-trip.
 //!
-//! v1 covers thin (non-fat) 64-bit little-endian Mach-O images
-//! for both x86-64 and arm64. The parsed representation captures
+//! Supports thin x86-64, arm64, i386 and big-endian PowerPC
+//! Mach-O images. The parsed representation captures
 //! the structured header and each load command's `(cmd, cmdsize)`
 //! prefix; load command bodies stay as opaque bytes so the suite
 //! of cmd kinds (`LC_SEGMENT_64`, `LC_SYMTAB`, `LC_CODE_SIGNATURE`,
@@ -12,7 +12,7 @@
 //! `MachoFile::parse(bytes)?.write_to_vec() == bytes`.
 //!
 //! Fat (universal) wrappers are read as their slices
-//! ([`fat_archs`]); 32-bit Mach-O is out of scope. Section contents (the bytes inside `__text`, `__data`,
+//! ([`fat_archs`]). Section contents (the bytes inside `__text`, `__data`,
 //! etc.) are never interpreted here — that belongs to the arch
 //! backends and analysis crates.
 
@@ -23,17 +23,24 @@ use std::ops::Range;
 /// 64-bit little-endian Mach-O magic.
 pub const MH_MAGIC_64: u32 = 0xfeed_facf;
 
-/// 32-bit little-endian Mach-O magic (detected; v1 parse refuses).
+/// 32-bit little-endian Mach-O magic.
 pub const MH_MAGIC: u32 = 0xfeed_face;
 
-/// Fat-arch wrapper magic (big-endian). Detected so callers can
-/// route appropriately; v1 parse refuses.
+/// 32-bit big-endian Mach-O magic as read on a little-endian host.
+pub const MH_CIGAM: u32 = MH_MAGIC.swap_bytes();
+
+/// Fat-arch wrapper magic (big-endian).
 pub const FAT_MAGIC: u32 = 0xcafe_babe;
 pub const FAT_MAGIC_64: u32 = 0xcafe_babf;
 
-/// `cputype` values for the architectures v1 supports.
+/// Supported `cputype` values.
+pub const CPU_TYPE_I386: u32 = 7;
+pub const CPU_TYPE_POWERPC: u32 = 18;
 pub const CPU_TYPE_X86_64: u32 = 0x0100_0007;
 pub const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+
+/// 32-bit segment and its sections.
+pub const LC_SEGMENT: u32 = 1;
 
 /// `LC_SEGMENT_64` load-command kind. Carries a segment descriptor
 /// plus that segment's sections.
@@ -95,6 +102,9 @@ pub const LC_LINKER_OPTIMIZATION_HINT: u32 = 0x2e;
 pub const LC_DYLD_EXPORTS_TRIE: u32 = 0x33 | LC_REQ_DYLD;
 pub const LC_DYLD_CHAINED_FIXUPS: u32 = 0x34 | LC_REQ_DYLD;
 
+/// On-disk size of `mach_header`.
+const MACH_HEADER_SIZE: u64 = 28;
+
 /// On-disk size of `mach_header_64`.
 const MACH_HEADER_64_SIZE: u64 = 32;
 
@@ -109,6 +119,8 @@ const SEGMENT_64_PREFIX_SIZE: usize = 72;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MachoCpu {
+    I386,
+    PowerPC,
     X86_64,
     Arm64,
 }
@@ -123,15 +135,14 @@ pub enum Error {
     #[error("not a Mach-O file: bad magic {0:#x}")]
     BadMagic(u32),
 
-    #[error(
-        "fat (universal) Mach-O wrappers are not supported in v1; demux into thin slices first"
-    )]
+    #[error("expected a thin Mach-O image, got a fat wrapper")]
     FatNotSupported,
 
-    #[error("32-bit Mach-O is not supported in v1 (magic {0:#x}); thin 64-bit only")]
+    /// Legacy error retained for users of the 64-bit-only reader.
+    #[error("unsupported 32-bit Mach-O magic {0:#x}")]
     Macho32NotSupported(u32),
 
-    #[error("unsupported cputype {0:#x}: v1 covers x86-64 (0x01000007) and arm64 (0x0100000c)")]
+    #[error("unsupported Mach-O CPU or byte order for cputype {0:#x}")]
     UnsupportedCpu(u32),
 
     #[error("load command at offset {offset}: declared cmdsize {cmdsize} is too small (minimum 8)")]
@@ -162,11 +173,11 @@ pub enum Error {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Parsed 64-bit Mach-O header.
+/// Parsed Mach-O header. The 32-bit form lacks the final reserved word.
 ///
 /// Field names mirror Apple's `mach_header_64` verbatim. The
 /// struct is public so analysis crates can read its fields;
-/// invariants (`magic == MH_MAGIC_64`, `cputype` recognised)
+/// invariants (recognised `magic`, `cputype` and byte order)
 /// are enforced only at parse time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachHeader64 {
@@ -182,28 +193,93 @@ pub struct MachHeader64 {
 
 impl MachHeader64 {
     fn parse(bytes: &[u8]) -> Result<Self> {
-        ensure_len(bytes, 0, MACH_HEADER_64_SIZE)?;
+        let magic = read_u32(bytes, 0);
+        let wide = magic == MH_MAGIC_64;
+        ensure_len(
+            bytes,
+            0,
+            if wide {
+                MACH_HEADER_64_SIZE
+            } else {
+                MACH_HEADER_SIZE
+            },
+        )?;
+        let word = |i| {
+            let x = read_u32(bytes, i);
+            if magic == MH_CIGAM { x.swap_bytes() } else { x }
+        };
         Ok(Self {
-            magic: read_u32(bytes, 0),
-            cputype: read_u32(bytes, 4),
-            cpusubtype: read_u32(bytes, 8),
-            filetype: read_u32(bytes, 12),
-            ncmds: read_u32(bytes, 16),
-            sizeofcmds: read_u32(bytes, 20),
-            flags: read_u32(bytes, 24),
-            reserved: read_u32(bytes, 28),
+            magic,
+            cputype: word(4),
+            cpusubtype: word(8),
+            filetype: word(12),
+            ncmds: word(16),
+            sizeofcmds: word(20),
+            flags: word(24),
+            reserved: if wide { word(28) } else { 0 },
         })
     }
 
-    fn write(&self, out: &mut [u8]) {
+    /// The file's word size is 64 bits.
+    #[must_use]
+    pub fn is_64(&self) -> bool {
+        self.magic == MH_MAGIC_64
+    }
+
+    /// The file stores multi-byte fields most significant byte first.
+    #[must_use]
+    pub fn is_big_endian(&self) -> bool {
+        self.magic == MH_CIGAM
+    }
+
+    pub(crate) fn size(&self) -> u64 {
+        if self.is_64() {
+            MACH_HEADER_64_SIZE
+        } else {
+            MACH_HEADER_SIZE
+        }
+    }
+
+    pub(crate) fn segment_kind(&self) -> u32 {
+        if self.is_64() {
+            LC_SEGMENT_64
+        } else {
+            LC_SEGMENT
+        }
+    }
+
+    pub(crate) fn word(&self, bytes: &[u8], at: usize) -> u32 {
+        let x = read_u32(bytes, at);
+        if self.is_big_endian() {
+            x.swap_bytes()
+        } else {
+            x
+        }
+    }
+
+    pub(crate) fn put_word(&self, out: &mut [u8], at: usize, x: u32) {
+        write_u32(
+            out,
+            at,
+            if self.is_big_endian() {
+                x.swap_bytes()
+            } else {
+                x
+            },
+        );
+    }
+
+    pub(crate) fn write(&self, out: &mut [u8]) {
         write_u32(out, 0, self.magic);
-        write_u32(out, 4, self.cputype);
-        write_u32(out, 8, self.cpusubtype);
-        write_u32(out, 12, self.filetype);
-        write_u32(out, 16, self.ncmds);
-        write_u32(out, 20, self.sizeofcmds);
-        write_u32(out, 24, self.flags);
-        write_u32(out, 28, self.reserved);
+        self.put_word(out, 4, self.cputype);
+        self.put_word(out, 8, self.cpusubtype);
+        self.put_word(out, 12, self.filetype);
+        self.put_word(out, 16, self.ncmds);
+        self.put_word(out, 20, self.sizeofcmds);
+        self.put_word(out, 24, self.flags);
+        if self.is_64() {
+            self.put_word(out, 28, self.reserved);
+        }
     }
 }
 
@@ -211,9 +287,8 @@ impl MachHeader64 {
 ///
 /// `body` excludes the 8-byte `(cmd, cmdsize)` prefix — the prefix
 /// is rebuilt on write from the struct fields, and the body bytes
-/// round-trip verbatim. v1 keeps every command kind opaque; richer
-/// per-cmd decoding (e.g. structured `LC_SEGMENT_64`, structured
-/// `LC_SYMTAB`) is left for later passes.
+/// round-trip verbatim. Use [`Self::little_endian`] to pass the body
+/// of a big-endian command to the structured codecs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadCommand {
     pub cmd: u32,
@@ -221,7 +296,47 @@ pub struct LoadCommand {
     pub body: Vec<u8>,
 }
 
-/// A `LC_SEGMENT_64` descriptor, structurally decoded enough to
+impl LoadCommand {
+    /// The existing structured command codecs use little-endian fields.
+    /// Keep the original bytes in `body`, swapping only a temporary copy
+    /// of a PowerPC command before decoding.
+    #[must_use]
+    pub fn little_endian(&self, header: &MachHeader64) -> std::borrow::Cow<'_, Self> {
+        if !header.is_big_endian() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut cmd = self.clone();
+        cmd.swap_body();
+        std::borrow::Cow::Owned(cmd)
+    }
+
+    /// Convert the integer fields of a structured command in either
+    /// direction. Names, UUIDs, opaque commands and padding stay as-is.
+    pub(crate) fn swap_body(&mut self) {
+        fn words<const N: usize>(bytes: &mut [u8]) {
+            for word in bytes.as_chunks_mut::<N>().0 {
+                word.reverse();
+            }
+        }
+        let b = &mut self.body;
+        match self.cmd {
+            LC_SEGMENT if b.len() >= 48 => {
+                words::<4>(&mut b[16..48]);
+                for section in b[48..].as_chunks_mut::<68>().0 {
+                    words::<4>(&mut section[32..]);
+                }
+            }
+            LC_SYMTAB | LC_DYSYMTAB | LC_BUILD_VERSION => words::<4>(b),
+            LC_LOAD_DYLINKER if b.len() >= 4 => words::<4>(&mut b[..4]),
+            LC_MAIN | LC_SOURCE_VERSION => words::<8>(b),
+            c if is_dylib_cmd(c) && b.len() >= 16 => words::<4>(&mut b[..16]),
+            c if is_linkedit_data_cmd(c) => words::<4>(b),
+            _ => {}
+        }
+    }
+}
+
+/// A `LC_SEGMENT` or `LC_SEGMENT_64` descriptor, structurally decoded enough to
 /// drive segment-data extraction and the decompile path's
 /// section iteration. The raw bytes still round-trip through
 /// the matching [`LoadCommand::body`].
@@ -244,7 +359,7 @@ pub struct Segment64 {
     pub sections: Vec<Section64>,
 }
 
-/// A `section_64` entry within an `LC_SEGMENT_64`. Field naming
+/// A `section` or `section_64` entry (widened to 64 bits). Field naming
 /// matches Apple's struct verbatim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section64 {
@@ -293,7 +408,7 @@ fn cstr_name(buf: &[u8]) -> String {
     String::from_utf8_lossy(&buf[..nul]).into_owned()
 }
 
-/// A parsed thin 64-bit Mach-O file in a form that round-trips
+/// A parsed thin Mach-O file in a form that round-trips
 /// byte-identically.
 ///
 /// The structured fields (`header`, `commands`) are interpreted;
@@ -322,45 +437,31 @@ pub struct MachoFile {
 
 /// True when `bytes` start with any Mach-O magic — thin 32- or
 /// 64-bit, either endian, plus the fat (universal) wrapper.
-/// Doesn't say whether v1 will *accept* the file (use
-/// [`is_macho64`] for that gate).
+/// Use [`is_thin_macho`] to exclude wrappers and 64-bit big-endian files.
 #[must_use]
 pub fn is_macho(bytes: &[u8]) -> bool {
-    is_macho64(bytes) || is_fat(bytes) || is_macho32(bytes) || is_macho_be(bytes)
+    is_thin_macho(bytes) || is_fat(bytes) || bytes.starts_with(&MH_MAGIC_64.to_be_bytes())
 }
 
-/// True when `bytes` are a thin 32-bit little-endian Mach-O.
-/// Detected so callers can route around it; v1 parse refuses.
+/// True when `bytes` start with a thin Mach-O magic handled here.
+#[must_use]
+pub fn is_thin_macho(bytes: &[u8]) -> bool {
+    is_macho64(bytes) || is_macho32(bytes)
+}
+
+/// True when `bytes` are a thin 32-bit Mach-O of either byte order.
 #[must_use]
 pub fn is_macho32(bytes: &[u8]) -> bool {
-    bytes.len() >= 4 && read_u32(bytes, 0) == MH_MAGIC
+    bytes.len() >= 4 && matches!(read_u32(bytes, 0), MH_MAGIC | MH_CIGAM)
 }
 
-/// True when `bytes` are a big-endian thin Mach-O (typically
-/// legacy PowerPC binaries). Detected so callers can route
-/// around it.
-#[must_use]
-fn is_macho_be(bytes: &[u8]) -> bool {
-    if bytes.len() < 4 {
-        return false;
-    }
-    let be = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    be == MH_MAGIC_64 || be == MH_MAGIC
-}
-
-/// True when `bytes` are a thin 64-bit little-endian Mach-O —
-/// the flavour [`MachoFile::parse`] handles. Callers that route
-/// by format should gate on this and fall through to a byte-copy
-/// for unsupported variants so the round-trip contract still
-/// holds.
+/// True when `bytes` are a thin 64-bit little-endian Mach-O.
 #[must_use]
 pub fn is_macho64(bytes: &[u8]) -> bool {
     bytes.len() >= 4 && read_u32(bytes, 0) == MH_MAGIC_64
 }
 
-/// True when `bytes` are a fat (universal) Mach-O wrapper. Not
-/// supported by v1 parse, but exposed so callers can route around
-/// it.
+/// True when `bytes` are a fat (universal) Mach-O wrapper.
 #[must_use]
 pub fn is_fat(bytes: &[u8]) -> bool {
     if bytes.len() < 4 {
@@ -372,7 +473,7 @@ pub fn is_fat(bytes: &[u8]) -> bool {
 }
 
 impl MachoFile {
-    /// Parse a thin 64-bit little-endian Mach-O file.
+    /// Parse a thin Mach-O file.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         if bytes.len() < 4 {
             return Err(Error::Truncated {
@@ -391,20 +492,19 @@ impl MachoFile {
         if magic_be == FAT_MAGIC || magic_be == FAT_MAGIC_64 {
             return Err(Error::FatNotSupported);
         }
-        if magic == MH_MAGIC || magic == 0xcefa_edfe {
-            return Err(Error::Macho32NotSupported(magic));
-        }
-        if magic != MH_MAGIC_64 {
+        if !is_thin_macho(bytes) {
             return Err(Error::BadMagic(magic));
         }
         let header = MachHeader64::parse(bytes)?;
-        match header.cputype {
-            CPU_TYPE_X86_64 | CPU_TYPE_ARM64 => {}
-            other => return Err(Error::UnsupportedCpu(other)),
+        match (magic, header.cputype) {
+            (MH_MAGIC_64, CPU_TYPE_X86_64 | CPU_TYPE_ARM64)
+            | (MH_MAGIC, CPU_TYPE_I386)
+            | (MH_CIGAM, CPU_TYPE_POWERPC) => {}
+            _ => return Err(Error::UnsupportedCpu(header.cputype)),
         }
 
         let commands = parse_load_commands(bytes, &header)?;
-        let (segment_data, segment_cmd_indices) = collect_segment_data(bytes, &commands)?;
+        let (segment_data, segment_cmd_indices) = collect_segment_data(bytes, &header, &commands)?;
         let regions = build_regions(&header, &commands)?;
         let padding = compute_padding(bytes, &regions);
 
@@ -440,19 +540,21 @@ impl MachoFile {
     }
 
     /// Architecture flavour this file targets. Returns `None`
-    /// when the `cputype` isn't one v1 supports — `parse` already
+    /// when the `cputype` isn't supported — `parse` already
     /// rejects unsupported types, so this can only happen via
     /// `from_parts`.
     #[must_use]
     pub fn cpu(&self) -> Option<MachoCpu> {
         match self.header.cputype {
+            CPU_TYPE_I386 => Some(MachoCpu::I386),
+            CPU_TYPE_POWERPC => Some(MachoCpu::PowerPC),
             CPU_TYPE_X86_64 => Some(MachoCpu::X86_64),
             CPU_TYPE_ARM64 => Some(MachoCpu::Arm64),
             _ => None,
         }
     }
 
-    /// Walk every `LC_SEGMENT_64` and return a structurally-decoded
+    /// Walk every `LC_SEGMENT` or `LC_SEGMENT_64` and return a structurally-decoded
     /// view of each segment + its sections. The raw bytes still
     /// live in `commands[i].body`; this is purely a read-side
     /// convenience for callers that don't want to re-parse the
@@ -461,10 +563,7 @@ impl MachoFile {
     pub fn segments(&self) -> Vec<Segment64> {
         let mut out = Vec::new();
         for (idx, cmd) in self.commands.iter().enumerate() {
-            if cmd.cmd != LC_SEGMENT_64 {
-                continue;
-            }
-            if let Some(seg) = Segment64::parse(idx, cmd) {
+            if let Some(seg) = Segment64::parse(idx, cmd, &self.header) {
                 out.push(seg);
             }
         }
@@ -516,7 +615,7 @@ impl MachoFile {
             let seg = self
                 .commands
                 .get(cmd_idx)
-                .and_then(|c| Segment64::parse(cmd_idx, c));
+                .and_then(|c| Segment64::parse(cmd_idx, c, &self.header));
             if let Some(seg) = seg
                 && seg.filesize > 0
                 && !data.is_empty()
@@ -527,13 +626,13 @@ impl MachoFile {
         }
 
         // Header at offset 0.
-        self.header.write(&mut out[..MACH_HEADER_64_SIZE as usize]);
+        self.header.write(&mut out);
 
         // Load-command table immediately after the header.
-        let mut cursor = MACH_HEADER_64_SIZE as usize;
+        let mut cursor = self.header.size() as usize;
         for cmd in &self.commands {
-            write_u32(&mut out, cursor, cmd.cmd);
-            write_u32(&mut out, cursor + 4, cmd.cmdsize);
+            self.header.put_word(&mut out, cursor, cmd.cmd);
+            self.header.put_word(&mut out, cursor + 4, cmd.cmdsize);
             out[cursor + 8..cursor + 8 + cmd.body.len()].copy_from_slice(&cmd.body);
             cursor += cmd.cmdsize as usize;
         }
@@ -550,106 +649,114 @@ impl MachoFile {
 }
 
 impl Segment64 {
-    fn parse(cmd_index: usize, cmd: &LoadCommand) -> Option<Self> {
-        if cmd.cmd != LC_SEGMENT_64 {
+    fn parse(cmd_index: usize, cmd: &LoadCommand, header: &MachHeader64) -> Option<Self> {
+        if cmd.cmd != header.segment_kind() {
             return None;
         }
-        // body = bytes after the `cmd`/`cmdsize` prefix; the
-        // SEGMENT_64_PREFIX_SIZE - 8 = 64 bytes describe the
-        // segment itself, followed by `nsects` x 80-byte
-        // section_64 entries.
+        // LC_SEGMENT has 32-bit addresses and sizes, and its sections
+        // end at reserved2. LC_SEGMENT_64 uses 64-bit addresses and
+        // sizes, plus one more word per section.
+        let cmd = cmd.little_endian(header);
         let body = &cmd.body;
-        if body.len() < SEGMENT_64_PREFIX_SIZE - 8 {
-            return None;
-        }
-        let mut segname = [0u8; 16];
-        segname.copy_from_slice(&body[0..16]);
-        let vmaddr = read_u64(body, 16);
-        let vmsize = read_u64(body, 24);
-        let fileoff = read_u64(body, 32);
-        let filesize = read_u64(body, 40);
-        let maxprot = read_u32(body, 48);
-        let initprot = read_u32(body, 52);
-        let nsects = read_u32(body, 56);
-        let flags = read_u32(body, 60);
-
-        let mut sections = Vec::with_capacity(nsects as usize);
-        let sect_start = SEGMENT_64_PREFIX_SIZE - 8; // = 64
-        let sect_size = 80;
-        for i in 0..nsects as usize {
-            let off = sect_start + i * sect_size;
-            if body.len() < off + sect_size {
-                return None;
+        let wide = header.is_64();
+        let (prefix, stride) = if wide {
+            (SEGMENT_64_PREFIX_SIZE - 8, 80)
+        } else {
+            (48, 68)
+        };
+        let fixed = body.get(..prefix)?;
+        let width = if wide { 8 } else { 4 };
+        let value = |b: &[u8], i| {
+            if wide {
+                read_u64(b, i)
+            } else {
+                u64::from(read_u32(b, i))
             }
-            let s = &body[off..off + sect_size];
-            let mut sectname = [0u8; 16];
-            sectname.copy_from_slice(&s[0..16]);
-            let mut sn = [0u8; 16];
-            sn.copy_from_slice(&s[16..32]);
-            sections.push(Section64 {
-                sectname,
-                segname: sn,
-                addr: read_u64(s, 32),
-                size: read_u64(s, 40),
-                offset: read_u32(s, 48),
-                align: read_u32(s, 52),
-                reloff: read_u32(s, 56),
-                nreloc: read_u32(s, 60),
-                flags: read_u32(s, 64),
-                reserved1: read_u32(s, 68),
-                reserved2: read_u32(s, 72),
-                reserved3: read_u32(s, 76),
-            });
-        }
-
+        };
+        let attrs = &fixed[16 + 4 * width..];
+        let nsects = read_u32(attrs, 8);
+        let section_bytes = body[prefix..].get(..(nsects as usize).checked_mul(stride)?)?;
+        let sections = section_bytes
+            .chunks_exact(stride)
+            .map(|s| {
+                let words = &s[32 + 2 * width..];
+                Section64 {
+                    sectname: s[..16].try_into().unwrap(),
+                    segname: s[16..32].try_into().unwrap(),
+                    addr: value(s, 32),
+                    size: value(s, 32 + width),
+                    offset: read_u32(words, 0),
+                    align: read_u32(words, 4),
+                    reloff: read_u32(words, 8),
+                    nreloc: read_u32(words, 12),
+                    flags: read_u32(words, 16),
+                    reserved1: read_u32(words, 20),
+                    reserved2: read_u32(words, 24),
+                    reserved3: if wide { read_u32(words, 28) } else { 0 },
+                }
+            })
+            .collect();
         Some(Self {
             cmd_index,
-            segname,
-            vmaddr,
-            vmsize,
-            fileoff,
-            filesize,
-            maxprot,
-            initprot,
+            segname: fixed[..16].try_into().unwrap(),
+            vmaddr: value(fixed, 16),
+            vmsize: value(fixed, 16 + width),
+            fileoff: value(fixed, 16 + 2 * width),
+            filesize: value(fixed, 16 + 3 * width),
+            maxprot: read_u32(attrs, 0),
+            initprot: read_u32(attrs, 4),
             nsects,
-            flags,
+            flags: read_u32(attrs, 12),
             sections,
         })
     }
 
-    /// Serialize this segment back to the bytes that follow the
-    /// 8-byte `cmd`/`cmdsize` prefix of a `LC_SEGMENT_64` load
-    /// command — i.e. the body that round-trips through
-    /// [`LoadCommand::body`]. Output length is
-    /// `64 + 80 * sections.len()`.
+    /// Serialize the body of an `LC_SEGMENT_64` command.
     #[must_use]
     pub fn write_to_body(&self) -> Vec<u8> {
-        let mut out = vec![0u8; 64 + 80 * self.sections.len()];
-        out[0..16].copy_from_slice(&self.segname);
-        out[16..24].copy_from_slice(&self.vmaddr.to_le_bytes());
-        out[24..32].copy_from_slice(&self.vmsize.to_le_bytes());
-        out[32..40].copy_from_slice(&self.fileoff.to_le_bytes());
-        out[40..48].copy_from_slice(&self.filesize.to_le_bytes());
-        out[48..52].copy_from_slice(&self.maxprot.to_le_bytes());
-        out[52..56].copy_from_slice(&self.initprot.to_le_bytes());
-        out[56..60].copy_from_slice(&self.nsects.to_le_bytes());
-        out[60..64].copy_from_slice(&self.flags.to_le_bytes());
-        for (i, s) in self.sections.iter().enumerate() {
-            let off = 64 + i * 80;
-            out[off..off + 16].copy_from_slice(&s.sectname);
-            out[off + 16..off + 32].copy_from_slice(&s.segname);
-            out[off + 32..off + 40].copy_from_slice(&s.addr.to_le_bytes());
-            out[off + 40..off + 48].copy_from_slice(&s.size.to_le_bytes());
-            out[off + 48..off + 52].copy_from_slice(&s.offset.to_le_bytes());
-            out[off + 52..off + 56].copy_from_slice(&s.align.to_le_bytes());
-            out[off + 56..off + 60].copy_from_slice(&s.reloff.to_le_bytes());
-            out[off + 60..off + 64].copy_from_slice(&s.nreloc.to_le_bytes());
-            out[off + 64..off + 68].copy_from_slice(&s.flags.to_le_bytes());
-            out[off + 68..off + 72].copy_from_slice(&s.reserved1.to_le_bytes());
-            out[off + 72..off + 76].copy_from_slice(&s.reserved2.to_le_bytes());
-            out[off + 76..off + 80].copy_from_slice(&s.reserved3.to_le_bytes());
+        self.encode(true).expect("all addresses fit in 64 bits")
+    }
+
+    /// The little-endian body for the chosen layout. Report any
+    /// address or size that won't fit in a 32-bit segment.
+    pub(crate) fn encode(&self, wide: bool) -> Result<Vec<u8>, u64> {
+        let mut out = Vec::new();
+        let value = |out: &mut Vec<u8>, x: u64| -> Result<(), u64> {
+            if wide {
+                out.extend(x.to_le_bytes());
+            } else {
+                out.extend(u32::try_from(x).map_err(|_| x)?.to_le_bytes());
+            }
+            Ok(())
+        };
+        out.extend(self.segname);
+        for x in [self.vmaddr, self.vmsize, self.fileoff, self.filesize] {
+            value(&mut out, x)?;
         }
-        out
+        for x in [self.maxprot, self.initprot, self.nsects, self.flags] {
+            out.extend(x.to_le_bytes());
+        }
+        for s in &self.sections {
+            out.extend(s.sectname);
+            out.extend(s.segname);
+            value(&mut out, s.addr)?;
+            value(&mut out, s.size)?;
+            for x in [
+                s.offset,
+                s.align,
+                s.reloff,
+                s.nreloc,
+                s.flags,
+                s.reserved1,
+                s.reserved2,
+            ] {
+                out.extend(x.to_le_bytes());
+            }
+            if wide {
+                out.extend(s.reserved3.to_le_bytes());
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -1218,11 +1325,11 @@ fn write_u32(bytes: &mut [u8], offset: usize, value: u32) {
 }
 
 fn parse_load_commands(bytes: &[u8], header: &MachHeader64) -> Result<Vec<LoadCommand>> {
-    let table_start = MACH_HEADER_64_SIZE;
+    let table_start = header.size();
     let table_end = table_start + u64::from(header.sizeofcmds);
     ensure_len(bytes, table_start, u64::from(header.sizeofcmds))?;
 
-    let mut commands = Vec::with_capacity(header.ncmds as usize);
+    let mut commands = Vec::new();
     let mut cursor = table_start;
     for _ in 0..header.ncmds {
         if cursor + 8 > table_end {
@@ -1231,8 +1338,8 @@ fn parse_load_commands(bytes: &[u8], header: &MachHeader64) -> Result<Vec<LoadCo
                 end: table_end,
             });
         }
-        let cmd = read_u32(bytes, cursor as usize);
-        let cmdsize = read_u32(bytes, cursor as usize + 4);
+        let cmd = header.word(bytes, cursor as usize);
+        let cmdsize = header.word(bytes, cursor as usize + 4);
         if cmdsize < 8 {
             return Err(Error::BadLoadCmdSize {
                 offset: cursor,
@@ -1263,15 +1370,13 @@ fn parse_load_commands(bytes: &[u8], header: &MachHeader64) -> Result<Vec<LoadCo
 
 fn collect_segment_data(
     bytes: &[u8],
+    header: &MachHeader64,
     commands: &[LoadCommand],
 ) -> Result<(Vec<Vec<u8>>, Vec<usize>)> {
     let mut data = Vec::new();
     let mut indices = Vec::new();
     for (idx, cmd) in commands.iter().enumerate() {
-        if cmd.cmd != LC_SEGMENT_64 {
-            continue;
-        }
-        let Some(seg) = Segment64::parse(idx, cmd) else {
+        let Some(seg) = Segment64::parse(idx, cmd, header) else {
             continue;
         };
         indices.push(idx);
@@ -1311,14 +1416,14 @@ fn build_regions(header: &MachHeader64, commands: &[LoadCommand]) -> Result<Vec<
     // Header.
     regions.push(Region {
         label: "Mach-O header".into(),
-        range: 0..MACH_HEADER_64_SIZE,
+        range: 0..header.size(),
     });
 
     // Load-command table.
     if header.sizeofcmds > 0 {
         regions.push(Region {
             label: "load-command table".into(),
-            range: MACH_HEADER_64_SIZE..MACH_HEADER_64_SIZE + u64::from(header.sizeofcmds),
+            range: header.size()..header.size() + u64::from(header.sizeofcmds),
         });
     }
 
@@ -1329,10 +1434,7 @@ fn build_regions(header: &MachHeader64, commands: &[LoadCommand]) -> Result<Vec<
     // cases — we *don't* enforce non-overlap here, just merge
     // identical-start regions into one for padding purposes.
     for (idx, cmd) in commands.iter().enumerate() {
-        if cmd.cmd != LC_SEGMENT_64 {
-            continue;
-        }
-        let Some(seg) = Segment64::parse(idx, cmd) else {
+        let Some(seg) = Segment64::parse(idx, cmd, header) else {
             continue;
         };
         if seg.filesize == 0 {

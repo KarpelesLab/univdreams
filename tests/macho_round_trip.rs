@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use univdreams::format::macho::{MachoFile, is_macho64};
+use univdreams::format::macho::{MachoFile, is_thin_macho};
 
 fn workspace_root() -> PathBuf {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -43,7 +43,7 @@ fn macho_byte_identical_round_trip() {
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
-        if !is_macho64(&bytes) {
+        if !is_thin_macho(&bytes) {
             continue;
         }
         match MachoFile::parse(&bytes) {

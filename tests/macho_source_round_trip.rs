@@ -4,7 +4,7 @@
 //! lower_to_macho(parse(decompile_macho_to_text(macho))) == original Mach-O bytes
 //! ```
 //!
-//! For every thin 64-bit Mach-O fixture under `testdata/` (both
+//! For every thin Mach-O fixture under `testdata/` (both
 //! `x86_64` and `arm64`), this test drives the full source
 //! pipeline and asserts byte-identity with the input. Mirrors
 //! `whole_binary_round_trip.rs`'s shape for ELF.
@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use univdreams::format::macho::{MachoFile, is_macho64};
+use univdreams::format::macho::{MachoFile, is_thin_macho};
 use univdreams::translate::compile::{lower_to_macho, parse};
 
 fn workspace_root() -> PathBuf {
@@ -60,7 +60,7 @@ fn macho_whole_binary_byte_identity_through_source() {
         let Ok(bytes) = std::fs::read(&fixture) else {
             continue;
         };
-        if !is_macho64(&bytes) {
+        if !is_thin_macho(&bytes) {
             continue;
         }
         let Ok(macho) = MachoFile::parse(&bytes) else {

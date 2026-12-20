@@ -1061,7 +1061,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             let container = univdreams::format::elf::is_elf64_le(&bytes)
                 || univdreams::format::ne::is_ne(&bytes)
                 || univdreams::format::pe::is_pe(&bytes)
-                || univdreams::format::macho::is_macho64(&bytes)
+                || univdreams::format::macho::is_thin_macho(&bytes)
                 || univdreams::format::wasm::is_wasm(&bytes)
                 || univdreams::translate::decompile::container::looks_like_container(&bytes);
             let given = match arch.as_deref() {
@@ -1131,7 +1131,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                         }
                     }
                 }
-            } else if univdreams::format::macho::is_macho64(&bytes) {
+            } else if univdreams::format::macho::is_thin_macho(&bytes) {
                 match univdreams::format::macho::MachoFile::parse(&bytes) {
                     Err(e) => {
                         eprintln!(

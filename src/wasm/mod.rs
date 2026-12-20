@@ -28,7 +28,7 @@ use crate::translate::compile::AsmWarning;
 ///   silently misinterpreted as code.
 /// * `"elf"` — force ELF64-LE.
 /// * `"pe"` — force PE/COFF.
-/// * `"macho"` — force thin 64-bit Mach-O.
+/// * `"macho"` — force thin Mach-O.
 /// * `"wasm"` — force a WebAssembly module.
 /// * `"evm"` — EVM contract bytecode, raw bytes or hex text, lifted
 ///   to statements.
@@ -72,7 +72,7 @@ fn decompile_auto(bytes: &[u8]) -> Result<String, JsError> {
     if crate::format::pe::is_pe(bytes) {
         return decompile_as_pe(bytes);
     }
-    if crate::format::macho::is_macho64(bytes) {
+    if crate::format::macho::is_thin_macho(bytes) {
         return decompile_as_macho(bytes);
     }
     if crate::format::wasm::is_wasm(bytes) {

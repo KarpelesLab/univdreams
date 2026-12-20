@@ -216,7 +216,7 @@ fn decompile_entered(
         }
         return flat();
     }
-    if crate::format::macho::is_macho64(bytes) {
+    if crate::format::macho::is_thin_macho(bytes) {
         if let Ok(macho) = crate::format::macho::MachoFile::parse(bytes) {
             return super::decompile_macho_verified(&macho).ast;
         }

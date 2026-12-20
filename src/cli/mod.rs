@@ -73,12 +73,12 @@ fn pipeline_bytes(bytes: &[u8]) -> Vec<u8> {
         return pe.write_to_vec();
     }
     // PE-shaped but invalid; fall through to byte-copy.
-    if crate::format::macho::is_macho64(bytes)
+    if crate::format::macho::is_thin_macho(bytes)
         && let Ok(macho) = crate::format::macho::MachoFile::parse(bytes)
     {
         return macho.write_to_vec();
     }
-    // Mach-O-shaped but rejected by v1 (32-bit, unsupported
+    // Mach-O-shaped but rejected (unsupported
     // cputype, fat wrapper); fall through to byte-copy.
     if crate::format::wasm::is_wasm(bytes)
         && let Ok(wasm) = crate::format::wasm::WasmFile::parse(bytes)
@@ -201,7 +201,7 @@ pub fn roundtrip_through_source(
         let warnings = crate::translate::compile::verify_asm(&parsed);
         let rebuilt = crate::translate::compile::lower_to_pe(&parsed)?;
         (text, warnings, rebuilt)
-    } else if crate::format::macho::is_macho64(&input_bytes) {
+    } else if crate::format::macho::is_thin_macho(&input_bytes) {
         let macho = crate::format::macho::MachoFile::parse(&input_bytes)?;
         let ast = crate::translate::decompile::decompile_macho(&macho);
         let text = crate::ast::emit(&ast);

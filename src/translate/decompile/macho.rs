@@ -3,8 +3,8 @@
 //! The emitted AST captures the Mach-O header + load-command table +
 //! interstitial padding in `@module`, then each non-empty segment's
 //! file bytes as top-level `@raw(file_offset, [bytes])` blocks, except
-//! its code sections: those are disassembled (arm64/arm64e and x86-64,
-//! [`super::native`]) into functions of pinned instructions, starting
+//! its code sections: those are disassembled (arm64/arm64e, x86-64 and i386 via
+//! [`super::native`], PowerPC via SLEIGH) into functions of pinned instructions, starting
 //! at symbols, import stubs, the `LC_MAIN` entry, `LC_FUNCTION_STARTS` and call
 //! targets. Fat (universal) files are a container of these
 //! (`macho_fat`, [`super::container`]).
@@ -20,13 +20,13 @@ use std::collections::{HashMap, HashSet};
 use crate::arch::x86::Bitness;
 use crate::ast::{Field, Item, Module, UdFile, Value};
 use crate::format::macho::{
-    LC_BUILD_VERSION, LC_DYSYMTAB, LC_FUNCTION_STARTS, LC_LOAD_DYLINKER, LC_MAIN, LC_SEGMENT_64,
-    LC_SOURCE_VERSION, LC_SYMTAB, LC_UUID, LcBuildVersion, LcDylib, LcDylinker, LcDysymtab,
-    LcLinkeditData, LcMain, LcSourceVersion, LcSymtab, LcUuid, LoadCommand, MachoCpu, MachoFile,
-    Section64, Segment64, is_dylib_cmd, is_linkedit_data_cmd,
+    LC_BUILD_VERSION, LC_DYSYMTAB, LC_FUNCTION_STARTS, LC_LOAD_DYLINKER, LC_MAIN, LC_SEGMENT,
+    LC_SEGMENT_64, LC_SOURCE_VERSION, LC_SYMTAB, LC_UUID, LcBuildVersion, LcDylib, LcDylinker,
+    LcDysymtab, LcLinkeditData, LcMain, LcSourceVersion, LcSymtab, LcUuid, LoadCommand, MachoCpu,
+    MachoFile, Section64, Segment64, is_dylib_cmd, is_linkedit_data_cmd,
 };
 use crate::translate::decompile::native::{self, Native, Part};
-use crate::translate::decompile::sleigh::Known;
+use crate::translate::decompile::sleigh::{self, Known};
 
 /// Build the AST for `macho`. Always succeeds — every byte of
 /// the input is captured either via `@module` structured fields,
@@ -296,7 +296,7 @@ fn name_stubs(
         .commands
         .iter()
         .find(|c| c.cmd == LC_DYSYMTAB)
-        .and_then(|c| LcDysymtab::decode(&c.body))
+        .and_then(|c| LcDysymtab::decode(&c.little_endian(&macho.header).body))
     else {
         return;
     };
@@ -312,13 +312,13 @@ fn name_stubs(
             continue;
         }
         let entries = &data[first as usize * 4..count * 4];
-        for (i, &index) in entries.as_chunks::<4>().0.iter().enumerate() {
+        for (i, index) in entries.as_chunks::<4>().0.iter().enumerate() {
             let offset = i as u64 * u64::from(width);
             if offset + u64::from(width) > section.size {
                 break;
             }
             // LOCAL and ABS entries are flags, not symbol indices.
-            let index = u32::from_le_bytes(index);
+            let index = macho.header.word(index, 0);
             if index & 0xc000_0000 == 0
                 && let Some(sym) = symbols.get(index as usize)
                 && !sym.name.is_empty()
@@ -361,7 +361,7 @@ fn known_functions(
     name_stubs(macho, file, symbols, sections, &mut known);
     for cmd in &macho.commands {
         if cmd.cmd == LC_MAIN
-            && let Some(main) = LcMain::decode(&cmd.body)
+            && let Some(main) = LcMain::decode(&cmd.little_endian(&macho.header).body)
             && let Some(s) = sections
                 .iter()
                 .find(|s| (s.offset..s.offset + s.size).contains(&main.entryoff))
@@ -380,13 +380,13 @@ fn known_functions(
         .commands
         .iter()
         .find(|c| c.cmd == LC_FUNCTION_STARTS)
-        .and_then(|c| LcLinkeditData::decode(&c.body))
+        .and_then(|c| LcLinkeditData::decode(&c.little_endian(&macho.header).body))
         .and_then(|d| {
             file.get(d.dataoff as usize..(d.dataoff as usize).checked_add(d.datasize as usize)?)
         });
     if let (Some(text), Some(mut data)) = (text, starts) {
         let align = match macho.cpu() {
-            Some(MachoCpu::Arm64) => 4,
+            Some(MachoCpu::Arm64 | MachoCpu::PowerPC) => 4,
             _ => 1,
         };
         let mut addr = text.vmaddr;
@@ -429,10 +429,6 @@ fn code_items(
     symbols: &[MachoSymbol],
     keep: &HashSet<u64>,
 ) -> Option<Vec<(u64, u64, Vec<Item>)>> {
-    let native = match macho.cpu()? {
-        MachoCpu::X86_64 => Native::X86(Bitness::Bits64),
-        MachoCpu::Arm64 => Native::Aarch64,
-    };
     let sections = code_sections(macho);
     if sections.is_empty() || sections.iter().map(|s| s.size).sum::<u64>() > MAX_CODE {
         return None;
@@ -447,9 +443,26 @@ fn code_items(
             )
         })
         .collect();
+    let decoded = match macho.cpu()? {
+        MachoCpu::X86_64 => native::code_parts(Native::X86(Bitness::Bits64), &known, &parts),
+        MachoCpu::I386 => native::code_parts(Native::X86(Bitness::Bits32), &known, &parts),
+        MachoCpu::Arm64 => native::code_parts(Native::Aarch64, &known, &parts),
+        MachoCpu::PowerPC => {
+            let language = sleigh::named_language("ppc")?;
+            let codes: Vec<_> = parts
+                .iter()
+                .map(|&(at, bytes)| sleigh::disassemble(language, at, bytes, &[], &known))
+                .collect();
+            let names = sleigh::functions(&codes.iter().flatten().collect::<Vec<_>>(), &known);
+            codes
+                .into_iter()
+                .map(|c| c.map(|c| c.into_items(&names)))
+                .collect()
+        }
+    };
     let out = sections
         .iter()
-        .zip(native::code_parts(native, &known, &parts))
+        .zip(decoded)
         .filter_map(|(s, items)| {
             let mut items = items?;
             let to_file = |at: u64| at - s.addr + s.offset;
@@ -497,12 +510,14 @@ pub fn decompile_macho_to_text(macho: &MachoFile) -> String {
 fn build_macho_module(macho: &MachoFile) -> Module {
     let arch = match macho.cpu() {
         Some(MachoCpu::X86_64) => "x86_64",
+        Some(MachoCpu::I386) => "i386",
+        Some(MachoCpu::PowerPC) => "ppc",
         Some(MachoCpu::Arm64) => "aarch64",
         None => "unknown",
     };
 
-    // Header sub-block, mirroring Apple's `mach_header_64`.
-    let header_block = Value::Block(vec![
+    // mach_header_64 adds one reserved word after mach_header.
+    let mut header = vec![
         field("magic", Value::Int(u64::from(macho.header.magic))),
         field("cputype", Value::Int(u64::from(macho.header.cputype))),
         field("cpusubtype", Value::Int(u64::from(macho.header.cpusubtype))),
@@ -510,8 +525,14 @@ fn build_macho_module(macho: &MachoFile) -> Module {
         field("ncmds", Value::Int(u64::from(macho.header.ncmds))),
         field("sizeofcmds", Value::Int(u64::from(macho.header.sizeofcmds))),
         field("flags", Value::Int(u64::from(macho.header.flags))),
-        field("reserved", Value::Int(u64::from(macho.header.reserved))),
-    ]);
+    ];
+    if macho.header.is_64() {
+        header.push(field(
+            "reserved",
+            Value::Int(u64::from(macho.header.reserved)),
+        ));
+    }
+    let header_block = Value::Block(header);
 
     // Load-command table. Each command gets either a structured
     // sub-block whose fields name the meaningful parts (segments,
@@ -530,7 +551,7 @@ fn build_macho_module(macho: &MachoFile) -> Module {
             .commands
             .iter()
             .enumerate()
-            .map(|(idx, cmd)| command_block(cmd, idx, &segments_by_idx))
+            .map(|(idx, cmd)| command_block(cmd, idx, &segments_by_idx, &macho.header))
             .collect(),
     );
 
@@ -563,8 +584,21 @@ fn build_macho_module(macho: &MachoFile) -> Module {
             field("arch", Value::String(arch.into())),
             field("abi", Value::String("macho".into())),
             field("format", Value::String("macho".into())),
-            field("bits", Value::Int(64)),
-            field("endian", Value::String("little".into())),
+            field(
+                "bits",
+                Value::Int(if macho.header.is_64() { 64 } else { 32 }),
+            ),
+            field(
+                "endian",
+                Value::String(
+                    if macho.header.is_big_endian() {
+                        "big"
+                    } else {
+                        "little"
+                    }
+                    .into(),
+                ),
+            ),
             field("type", Value::Int(u64::from(macho.header.filetype))),
             field("build", build_block),
         ],
@@ -597,7 +631,7 @@ fn collect_symbol_index(macho: &MachoFile, file_view: &[u8]) -> Vec<MachoSymbol>
     let Some(symtab_cmd) = macho.commands.iter().find(|c| c.cmd == LC_SYMTAB) else {
         return Vec::new();
     };
-    let Some(symtab) = LcSymtab::decode(&symtab_cmd.body) else {
+    let Some(symtab) = LcSymtab::decode(&symtab_cmd.little_endian(&macho.header).body) else {
         return Vec::new();
     };
     if symtab.nsyms == 0 {
@@ -605,7 +639,8 @@ fn collect_symbol_index(macho: &MachoFile, file_view: &[u8]) -> Vec<MachoSymbol>
     }
     let n = symtab.nsyms as usize;
     let sym_start = symtab.symoff as usize;
-    let sym_end = sym_start.saturating_add(n.saturating_mul(16));
+    let stride = if macho.header.is_64() { 16 } else { 12 };
+    let sym_end = sym_start.saturating_add(n.saturating_mul(stride));
     let str_start = symtab.stroff as usize;
     let str_end = str_start.saturating_add(symtab.strsize as usize);
     if sym_end > file_view.len() || str_end > file_view.len() {
@@ -614,13 +649,21 @@ fn collect_symbol_index(macho: &MachoFile, file_view: &[u8]) -> Vec<MachoSymbol>
     let sym_bytes = &file_view[sym_start..sym_end];
     let str_bytes = &file_view[str_start..str_end];
     let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let off = i * 16;
-        let n_strx = u32::from_le_bytes(sym_bytes[off..off + 4].try_into().unwrap());
-        let n_type = sym_bytes[off + 4];
-        let n_sect = sym_bytes[off + 5];
-        let n_desc = u16::from_le_bytes(sym_bytes[off + 6..off + 8].try_into().unwrap());
-        let n_value = u64::from_le_bytes(sym_bytes[off + 8..off + 16].try_into().unwrap());
+    for sym in sym_bytes.chunks_exact(stride) {
+        let n_strx = macho.header.word(sym, 0);
+        let n_type = sym[4];
+        let n_sect = sym[5];
+        let desc = [sym[6], sym[7]];
+        let n_desc = if macho.header.is_big_endian() {
+            u16::from_be_bytes(desc)
+        } else {
+            u16::from_le_bytes(desc)
+        };
+        let n_value = if macho.header.is_64() {
+            u64::from_le_bytes(sym[8..16].try_into().unwrap())
+        } else {
+            u64::from(macho.header.word(sym, 8))
+        };
         let name = read_strtab_name(str_bytes, n_strx as usize);
         out.push(MachoSymbol {
             name,
@@ -728,7 +771,9 @@ fn build_macho_disassembly_comments(macho: &MachoFile, symbols: &[MachoSymbol]) 
     )));
 
     let rows: Vec<(u64, Vec<u8>, String)> = match cpu {
-        MachoCpu::X86_64 => disasm_x86_rows(text_bytes, sec.addr),
+        MachoCpu::X86_64 => disasm_x86_rows(text_bytes, sec.addr, Bitness::Bits64),
+        MachoCpu::I386 => disasm_x86_rows(text_bytes, sec.addr, Bitness::Bits32),
+        MachoCpu::PowerPC => return Vec::new(),
         MachoCpu::Arm64 => disasm_aarch64_rows(text_bytes, sec.addr),
     };
     for (addr, bytes, mnemonic) in rows {
@@ -750,8 +795,8 @@ fn cstr16(buf: &[u8; 16]) -> String {
     String::from_utf8_lossy(&buf[..nul]).into_owned()
 }
 
-fn disasm_x86_rows(bytes: &[u8], addr: u64) -> Vec<(u64, Vec<u8>, String)> {
-    let insns = crate::arch::x86::decode_tolerant(crate::arch::x86::Bitness::Bits64, bytes, addr);
+fn disasm_x86_rows(bytes: &[u8], addr: u64, bits: Bitness) -> Vec<(u64, Vec<u8>, String)> {
+    let insns = crate::arch::x86::decode_tolerant(bits, bytes, addr);
     insns
         .into_iter()
         .map(|insn| {
@@ -957,8 +1002,13 @@ fn byte_list(bytes: &[u8]) -> Value {
 /// section list. The number of sections is derivable from
 /// `sections.len()` on the lower side, so `nsects` is not emitted
 /// separately.
-fn segment_block(seg: &Segment64) -> Value {
-    let sections = Value::List(seg.sections.iter().map(section_block).collect());
+fn segment_block(seg: &Segment64, wide: bool) -> Value {
+    let sections = Value::List(
+        seg.sections
+            .iter()
+            .map(|s| section_block(s, wide))
+            .collect(),
+    );
     Value::Block(vec![
         field("name", name_field(&seg.segname)),
         field("vmaddr", Value::Int(seg.vmaddr)),
@@ -972,8 +1022,8 @@ fn segment_block(seg: &Segment64) -> Value {
     ])
 }
 
-fn section_block(s: &Section64) -> Value {
-    Value::Block(vec![
+fn section_block(s: &Section64, wide: bool) -> Value {
+    let mut fields = vec![
         field("name", name_field(&s.sectname)),
         field("segment", name_field(&s.segname)),
         field("addr", Value::Int(s.addr)),
@@ -985,8 +1035,11 @@ fn section_block(s: &Section64) -> Value {
         field("flags", Value::Int(u64::from(s.flags))),
         field("reserved1", Value::Int(u64::from(s.reserved1))),
         field("reserved2", Value::Int(u64::from(s.reserved2))),
-        field("reserved3", Value::Int(u64::from(s.reserved3))),
-    ])
+    ];
+    if wide {
+        fields.push(field("reserved3", Value::Int(u64::from(s.reserved3))));
+    }
+    Value::Block(fields)
 }
 
 /// Build one entry in `@module.build.commands`. Picks the
@@ -998,13 +1051,14 @@ fn command_block(
     cmd: &LoadCommand,
     idx: usize,
     segments_by_idx: &std::collections::BTreeMap<usize, Segment64>,
+    header: &crate::format::macho::MachHeader64,
 ) -> Value {
     let mut fields = vec![
         field("cmd", Value::Int(u64::from(cmd.cmd))),
         field("cmdsize", Value::Int(u64::from(cmd.cmdsize))),
     ];
 
-    let structured = decode_structured(cmd, idx, segments_by_idx);
+    let structured = decode_structured(&cmd.little_endian(header), idx, segments_by_idx);
     if let Some((name, value)) = structured {
         fields.push(field(name, value));
     } else {
@@ -1025,10 +1079,11 @@ fn decode_structured(
     segments_by_idx: &std::collections::BTreeMap<usize, Segment64>,
 ) -> Option<(&'static str, Value)> {
     match cmd.cmd {
-        LC_SEGMENT_64 => {
+        LC_SEGMENT | LC_SEGMENT_64 => {
             let seg = segments_by_idx.get(&idx)?;
-            if seg.write_to_body() == cmd.body {
-                Some(("segment", segment_block(seg)))
+            let wide = cmd.cmd == LC_SEGMENT_64;
+            if seg.encode(wide).ok()? == cmd.body {
+                Some(("segment", segment_block(seg, wide)))
             } else {
                 None
             }
@@ -1318,7 +1373,7 @@ mod tests {
             .commands
             .iter()
             .find(|c| c.cmd == LC_DYSYMTAB)
-            .and_then(|c| LcDysymtab::decode(&c.body))
+            .and_then(|c| LcDysymtab::decode(&c.little_endian(&macho.header).body))
             .unwrap();
         let off = table.indirectsymoff as usize;
         for index in [0x8000_0000_u32, 0x4000_0000, 0xc000_0000, 99] {
