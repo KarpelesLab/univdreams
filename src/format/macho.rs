@@ -180,6 +180,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// invariants (recognised `magic`, `cputype` and byte order)
 /// are enforced only at parse time.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MachHeader64 {
     pub magic: u32,
     pub cputype: u32,
@@ -290,6 +291,7 @@ impl MachHeader64 {
 /// round-trip verbatim. Use [`Self::little_endian`] to pass the body
 /// of a big-endian command to the structured codecs.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LoadCommand {
     pub cmd: u32,
     pub cmdsize: u32,
@@ -341,6 +343,7 @@ impl LoadCommand {
 /// section iteration. The raw bytes still round-trip through
 /// the matching [`LoadCommand::body`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Segment64 {
     /// Index of this segment's `LC_SEGMENT_64` entry in
     /// [`MachoFile::commands`].
@@ -362,6 +365,7 @@ pub struct Segment64 {
 /// A `section` or `section_64` entry (widened to 64 bits). Field naming
 /// matches Apple's struct verbatim.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Section64 {
     /// Null-padded section name (`__text`, `__cstring`, …).
     pub sectname: [u8; 16],
@@ -765,6 +769,7 @@ impl Segment64 {
 /// Structurally decoded body of an `LC_SYMTAB` command. Four
 /// `u32`s sized exactly 16 bytes on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LcSymtab {
     /// File offset of the `nlist_64` table.
     pub symoff: u32,
@@ -811,6 +816,7 @@ impl LcSymtab {
 /// auxiliary indirect-symbol / module / reference tables.
 #[allow(clippy::struct_field_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LcDysymtab {
     pub ilocalsym: u32,
     pub nlocalsym: u32,
@@ -901,6 +907,7 @@ impl LcDysymtab {
 /// alignment NULs verbatim, so the encoded length always matches
 /// the original.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LcDylinker {
     pub offset: u32,
     pub name: Vec<u8>,
@@ -954,6 +961,7 @@ impl LcDylinker {
 /// / `LC_REEXPORT_DYLIB`. The same 4-u32 dylib record followed by
 /// the NUL-padded name string.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LcDylib {
     pub offset: u32,
     pub timestamp: u32,
@@ -1010,6 +1018,7 @@ impl LcDylib {
 /// / SDK / per-tool versions. `ntools` is recovered from
 /// `tools.len()` at encode time.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LcBuildVersion {
     pub platform: u32,
     pub minos: u32,
@@ -1018,6 +1027,7 @@ pub struct LcBuildVersion {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BuildVersionTool {
     pub tool: u32,
     pub version: u32,
@@ -1070,6 +1080,7 @@ impl LcBuildVersion {
 
 /// Body of `LC_MAIN`. Entry-point offset + initial stack size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LcMain {
     pub entryoff: u64,
     pub stacksize: u64,
@@ -1100,6 +1111,7 @@ impl LcMain {
 /// (LC_CODE_SIGNATURE, LC_FUNCTION_STARTS, LC_DATA_IN_CODE,
 /// LC_DYLD_EXPORTS_TRIE, LC_DYLD_CHAINED_FIXUPS, ...).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LcLinkeditData {
     pub dataoff: u32,
     pub datasize: u32,
@@ -1193,6 +1205,9 @@ pub fn is_dylib_cmd(cmd: u32) -> bool {
 
 /// One slice of a fat (universal) Mach-O, from its `fat_arch` or
 /// `fat_arch_64` entry.
+///
+/// Exhaustive on purpose: its fields are those of `fat_arch_64`, a
+/// record the Mach-O format fixes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FatArch {
     pub cputype: u32,

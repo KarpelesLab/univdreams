@@ -322,6 +322,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What [`decompile_with`] leaves as bytes instead of decoding.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct Options {
     /// Functions, by start address, to keep as `@raw`.
     pub raw_functions: HashSet<u64>,
@@ -1322,6 +1323,7 @@ pub fn decompile_to_text(elf: &Elf64File) -> Result<String> {
 
 /// A decompilation checked to compile back to the input.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Verified {
     pub ast: UdFile,
     /// Functions kept as `@raw` because their source didn't compile
@@ -1334,6 +1336,7 @@ pub struct Verified {
 
 /// [`Verified`], as source text.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct VerifiedSource {
     pub text: String,
     /// As [`Verified::raw_functions`].

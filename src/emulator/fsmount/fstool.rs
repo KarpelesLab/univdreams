@@ -20,7 +20,7 @@ use super::{Attrs, DirEntry, MountFs, NodeKind};
 
 /// A mounted real filesystem: an fstool [`Filesystem`] over a block device.
 pub struct FsToolMount {
-    fs: Box<dyn Filesystem>,
+    fs: Box<dyn Filesystem + Send>,
     dev: Box<dyn BlockDevice>,
     read_only: bool,
 }
@@ -40,7 +40,7 @@ fn format_fs(
     fs_type: &str,
     dev: &mut dyn BlockDevice,
     size: u64,
-) -> fstool::Result<Box<dyn Filesystem>> {
+) -> fstool::Result<Box<dyn Filesystem + Send>> {
     use fstool::fs::{exfat, ext, fat, ntfs};
     // ext sizing must be set explicitly (its default is a 1 MiB image with no
     // spare data blocks); 4 KiB blocks, one inode per 4 blocks.
@@ -78,7 +78,7 @@ fn format_fs(
 }
 
 /// Open an existing filesystem of `fs_type` on `dev`.
-fn open_fs(fs_type: &str, dev: &mut dyn BlockDevice) -> fstool::Result<Box<dyn Filesystem>> {
+fn open_fs(fs_type: &str, dev: &mut dyn BlockDevice) -> fstool::Result<Box<dyn Filesystem + Send>> {
     use fstool::fs::{exfat, ext, fat, ntfs};
     Ok(match fs_type {
         "ext" | "ext2" | "ext3" | "ext4" => Box::new(ext::Ext::open(dev)?),

@@ -8,6 +8,7 @@ use super::cpu_detect::{CPUS, Endian};
 /// The evidence for a base address. For Cortex-M the reset handler's
 /// address has the Thumb state bit cleared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Evidence {
     CortexM { reset: u64 },
     Strings { references: usize },
@@ -24,6 +25,7 @@ impl std::fmt::Display for Evidence {
 
 /// A likely image base and the observations that led to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LoadAddress {
     pub base: u64,
     pub evidence: Evidence,

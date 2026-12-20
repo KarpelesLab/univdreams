@@ -202,6 +202,7 @@ pub const ICINFO_SIZE: u32 = 568;
 /// codecs that ship a private blob after the header) is not
 /// touched by these helpers.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Bih {
     /// `biSize` — must be `>= 40`.
     pub bi_size: u32,
@@ -1401,6 +1402,7 @@ pub fn ic_set_state(
 
 /// Returned-by-reference companion to [`ic_compress`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct CompressOutcome {
     /// Codec's `LRESULT` (0 = `ICERR_OK`).
     pub lresult: u32,

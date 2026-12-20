@@ -16,7 +16,8 @@
 use crate::format::tiano;
 
 /// A level-1 LHA member header with no extension headers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Header {
     /// `-lh5-` or `-lh0-`.
     pub method: [u8; 5],

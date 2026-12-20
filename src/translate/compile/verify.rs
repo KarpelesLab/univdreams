@@ -43,6 +43,7 @@ pub enum AsmWarning {
 
 /// Where in the AST the warning fired.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AsmLocation {
     /// Containing function name, if any.
     pub function: Option<String>,

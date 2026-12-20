@@ -20,18 +20,9 @@ fn editing_a_case_target_changes_only_that_slot_gcc_pie() {
         addr: 0x2000,
         dispatch: "gcc_pie_rel32".into(),
         entries: vec![
-            JumpTableEntry {
-                case: 0,
-                target: 0x117a,
-            },
-            JumpTableEntry {
-                case: 1,
-                target: 0x1183,
-            },
-            JumpTableEntry {
-                case: 2,
-                target: 0x118c,
-            },
+            JumpTableEntry::new(0, 0x117a),
+            JumpTableEntry::new(1, 0x1183),
+            JumpTableEntry::new(2, 0x118c),
         ],
     }];
     let before = lower_section_bytes(
@@ -47,19 +38,10 @@ fn editing_a_case_target_changes_only_that_slot_gcc_pie() {
         addr: 0x2000,
         dispatch: "gcc_pie_rel32".into(),
         entries: vec![
-            JumpTableEntry {
-                case: 0,
-                target: 0x117a,
-            },
+            JumpTableEntry::new(0, 0x117a),
             // case 1 retargeted from 0x1183 to 0x1190.
-            JumpTableEntry {
-                case: 1,
-                target: 0x1190,
-            },
-            JumpTableEntry {
-                case: 2,
-                target: 0x118c,
-            },
+            JumpTableEntry::new(1, 0x1190),
+            JumpTableEntry::new(2, 0x118c),
         ],
     }];
     let after = lower_section_bytes(
@@ -86,14 +68,8 @@ fn editing_a_case_target_changes_only_that_slot_msvc() {
         addr: 0x40_2000,
         dispatch: "msvc_va32".into(),
         entries: vec![
-            JumpTableEntry {
-                case: 0,
-                target: 0x40_117a,
-            },
-            JumpTableEntry {
-                case: 1,
-                target: 0x40_1183,
-            },
+            JumpTableEntry::new(0, 0x40_117a),
+            JumpTableEntry::new(1, 0x40_1183),
         ],
     }];
     let before = lower_section_bytes(
@@ -108,14 +84,8 @@ fn editing_a_case_target_changes_only_that_slot_msvc() {
         addr: 0x40_2000,
         dispatch: "msvc_va32".into(),
         entries: vec![
-            JumpTableEntry {
-                case: 0,
-                target: 0x40_117a,
-            },
-            JumpTableEntry {
-                case: 1,
-                target: 0x40_2200, // moved
-            },
+            JumpTableEntry::new(0, 0x40_117a),
+            JumpTableEntry::new(1, 0x40_2200), // moved
         ],
     }];
     let after = lower_section_bytes(

@@ -54,6 +54,7 @@ pub enum ArgValue {
 /// One detected direct-call site, including the index range of the
 /// instructions that should be folded into the resulting `@call`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CallSite {
     /// Absolute virtual address of the call target.
     pub call_target: u64,
@@ -71,6 +72,7 @@ pub struct CallSite {
 /// One recognised post-call result spill: the instruction(s) that
 /// move the call's return value into a stack slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PostCallSpill {
     /// Stack-slot displacement the result lands at (`[rbp+displacement]`).
     pub displacement: i64,

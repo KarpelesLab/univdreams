@@ -195,32 +195,39 @@ impl Guest {
 // ============================================================
 
 /// A value that lowers to one 32-bit stdcall argument slot.
-pub trait Dword {
+///
+/// Sealed: only this crate implements it.
+pub trait Dword: crate::sealed::Sealed {
     /// Convert `self` to the raw dword pushed on the guest
     /// stack.
     fn to_dword(self) -> u32;
 }
 
+impl crate::sealed::Sealed for u32 {}
 impl Dword for u32 {
     fn to_dword(self) -> u32 {
         self
     }
 }
+impl crate::sealed::Sealed for i32 {}
 impl Dword for i32 {
     fn to_dword(self) -> u32 {
         self as u32
     }
 }
+impl crate::sealed::Sealed for u16 {}
 impl Dword for u16 {
     fn to_dword(self) -> u32 {
         u32::from(self)
     }
 }
+impl crate::sealed::Sealed for u8 {}
 impl Dword for u8 {
     fn to_dword(self) -> u32 {
         u32::from(self)
     }
 }
+impl crate::sealed::Sealed for bool {}
 impl Dword for bool {
     fn to_dword(self) -> u32 {
         u32::from(self)
@@ -229,7 +236,9 @@ impl Dword for bool {
 
 /// A tuple of [`Dword`] values that lowers to the stdcall
 /// argument vector. Implemented for `()` through 8-arity.
-pub trait CallArgs {
+///
+/// Sealed: only this crate implements it.
+pub trait CallArgs: crate::sealed::Sealed {
     /// Lower the tuple to the dword vector, in declaration
     /// order (the caller's `(a, b, c)` becomes `[a, b, c]`;
     /// the stdcall right-to-left push order is the run-loop's
@@ -237,6 +246,7 @@ pub trait CallArgs {
     fn into_dwords(self) -> Vec<u32>;
 }
 
+impl crate::sealed::Sealed for () {}
 impl CallArgs for () {
     fn into_dwords(self) -> Vec<u32> {
         Vec::new()
@@ -245,6 +255,7 @@ impl CallArgs for () {
 
 macro_rules! impl_call_args {
     ( $( $name:ident ),+ ) => {
+        impl< $( $name: Dword ),+ > crate::sealed::Sealed for ( $( $name, )+ ) {}
         impl< $( $name: Dword ),+ > CallArgs for ( $( $name, )+ ) {
             #[allow(non_snake_case)]
             fn into_dwords(self) -> Vec<u32> {
@@ -265,7 +276,9 @@ impl_call_args!(A, B, C, D, E, F, G);
 impl_call_args!(A, B, C, D, E, F, G, H);
 
 /// A type the call result (`eax`) can be reinterpreted as.
-pub trait FromRet {
+///
+/// Sealed: only this crate implements it.
+pub trait FromRet: crate::sealed::Sealed {
     /// Reinterpret the guest's `eax` return value.
     fn from_eax(eax: u32) -> Self;
 }

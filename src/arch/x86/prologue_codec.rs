@@ -41,6 +41,7 @@ pub enum CodecBits {
 /// `cf_protect: false` means an empty prologue, which won't
 /// match any real function entry.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StructuredPrologue {
     /// Run of callee-saved registers pushed by the prologue, in
     /// push order. Each entry is a canonical register name
@@ -73,6 +74,7 @@ pub struct StructuredPrologue {
 
 /// Structured epilogue, the mirror of [`StructuredPrologue`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StructuredEpilogue {
     /// Callee-saved registers popped by the epilogue, in pop
     /// order (typically the reverse of the prologue's push order).
@@ -305,6 +307,7 @@ pub fn encode_epilogue(e: &StructuredEpilogue, bits: CodecBits) -> Vec<u8> {
 /// attribute at parse time.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
+#[non_exhaustive]
 pub struct ProfileInputs {
     /// Callee-saved registers the function overwrites and must
     /// therefore preserve. Listed in push order (typically MSVC

@@ -202,6 +202,7 @@ fn lower_leaf(file: &UdFile, format: &str) -> Result<Vec<u8>> {
 
 /// One lowered payload: its section name, address and bytes.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Part {
     pub name: String,
     pub addr: u64,

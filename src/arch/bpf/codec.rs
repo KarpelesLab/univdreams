@@ -18,6 +18,7 @@ use crate::arch::codec::{ArchCodec, ArchError, EncodeHints, SwitchSpec};
 
 /// One codec per BPF variant.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct BpfCodec(pub BpfVariant);
 
 impl BpfCodec {
@@ -27,6 +28,12 @@ impl BpfCodec {
     pub const SBF_V1: Self = Self(BpfVariant::Sbfv1);
     /// Agave sBPFv2.
     pub const SBF_V2: Self = Self(BpfVariant::Sbfv2);
+
+    /// The codec for `variant`.
+    #[must_use]
+    pub const fn new(variant: BpfVariant) -> Self {
+        Self(variant)
+    }
 }
 
 /// Compute the slot offset for a relative branch: `(target -

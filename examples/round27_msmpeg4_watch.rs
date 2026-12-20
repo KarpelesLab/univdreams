@@ -181,25 +181,24 @@ fn main() {
 
     let fcc_type = fourcc("VIDC");
     let fcc_h = fourcc(&args.fcc);
-    let out_bih = Bih {
-        bi_size: 40,
-        width: args.width as i32,
-        height: args.height as i32,
-        planes: 1,
-        bit_count: 24,
-        compression: [0; 4],
-        size_image: args.width * args.height * 3,
-        ..Bih::default()
-    };
-    let mk_in = |len: usize| Bih {
-        bi_size: 40,
-        width: args.width as i32,
-        height: args.height as i32,
-        planes: 1,
-        bit_count: 24,
-        compression: fcc_h.to_le_bytes(),
-        size_image: len as u32,
-        ..Bih::default()
+    let mut out_bih = Bih::default();
+    out_bih.bi_size = 40;
+    out_bih.width = args.width as i32;
+    out_bih.height = args.height as i32;
+    out_bih.planes = 1;
+    out_bih.bit_count = 24;
+    out_bih.compression = [0; 4];
+    out_bih.size_image = args.width * args.height * 3;
+    let mk_in = |len: usize| {
+        let mut bih = Bih::default();
+        bih.bi_size = 40;
+        bih.width = args.width as i32;
+        bih.height = args.height as i32;
+        bih.planes = 1;
+        bih.bit_count = 24;
+        bih.compression = fcc_h.to_le_bytes();
+        bih.size_image = len as u32;
+        bih
     };
 
     let hic = sb

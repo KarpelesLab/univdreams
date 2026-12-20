@@ -51,6 +51,7 @@ fn decompile_pe_keeping(pe: &PeFile, keep: &Keep<'_>) -> UdFile {
 
 /// A PE decompilation checked to compile back to the input's bytes.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct VerifiedPe {
     pub ast: UdFile,
     /// Functions kept as bytes because their source didn't compile

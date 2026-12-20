@@ -40,6 +40,7 @@ pub enum NodeKind {
 
 /// Metadata for a path, as reported by [`MountFs::stat`].
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Attrs {
     pub kind: NodeKind,
     pub size: u64,
@@ -55,6 +56,7 @@ pub struct Attrs {
 
 /// One entry returned by [`MountFs::readdir`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DirEntry {
     pub name: String,
     pub kind: NodeKind,
@@ -67,7 +69,7 @@ pub struct DirEntry {
 /// [`readdir`](Self::readdir) are required; the mutating operations default to
 /// `EROFS` so a read-only backend (a synthetic `/proc`, an image opened
 /// read-only) needs to implement only what it serves.
-pub trait MountFs: std::fmt::Debug {
+pub trait MountFs: std::fmt::Debug + Send {
     /// Metadata for `rel`, or `None` if it does not exist.
     fn stat(&mut self, rel: &str) -> Option<Attrs>;
 

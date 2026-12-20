@@ -10,6 +10,7 @@ use super::text_records::{Case, hex_digits, hex_val, split_eol};
 /// A complete flash row. The array's physical address and the division
 /// of the data into flash and ECC bytes are device-specific.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Row {
     pub array: u8,
     pub row: u16,
@@ -41,6 +42,7 @@ impl Row {
 
 /// A CYACD v1 header followed by one or more colon-prefixed rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CyacdFile {
     pub silicon_id: u32,
     pub silicon_rev: u8,

@@ -2,9 +2,9 @@
 //!
 //! Instead of the software interpreter decoding each instruction, the guest's
 //! x86-64 code runs *natively* inside a hardware VM (`/dev/kvm`), and the same
-//! [`LinuxKernel`](super::LinuxKernel) services its syscalls. Only the
+//! [`super::LinuxKernel`] services its syscalls. Only the
 //! execution backend changes — the kernel, loader, and VFS are reused verbatim
-//! through the [`GuestMem`](super::mem::GuestMem) / [`GuestCpu`](super::guest::GuestCpu)
+//! through the [`super::mem::GuestMem`] / [`super::guest::GuestCpu`]
 //! traits.
 //!
 //! ## How a syscall is trapped
@@ -222,6 +222,7 @@ macro_rules! store_impl {
     };
 }
 
+impl crate::sealed::Sealed for KvmMem {}
 impl GuestMem for KvmMem {
     load_impl!(load8, u8);
     load_impl!(load16, u16);
@@ -264,6 +265,7 @@ struct KvmCpu {
     fs_dirty: bool,
 }
 
+impl crate::sealed::Sealed for KvmCpu {}
 impl GuestCpu for KvmCpu {
     fn reg(&self, i: usize) -> u64 {
         // Canonical amd64 index → kvm_regs field.

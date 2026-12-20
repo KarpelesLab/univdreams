@@ -86,6 +86,7 @@ struct Reloc {
 
 /// What an instruction's relocation refers to.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RelocRef {
     /// The symbol, with `+0x…` past it when the reference isn't to its
     /// start; `None` when the relocation is against a section.

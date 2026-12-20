@@ -135,6 +135,7 @@ pub struct Mmu {
 /// for a byte-exact behavioral trace of the real codec: which
 /// instruction wrote which value where, in order.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct WatchEvent {
     /// 1-based ordinal among all watched stores this run.
     pub seq: u64,

@@ -23,6 +23,7 @@ pub use table::{AddressingMode, Mnemonic, OpInfo};
 
 /// One decoded 6502 instruction.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DecodedInsn {
     /// Virtual address where this instruction was decoded.
     pub addr: VAddr,

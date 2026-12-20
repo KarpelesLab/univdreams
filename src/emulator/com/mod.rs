@@ -88,6 +88,7 @@ pub use host_iface::{
 /// `Data4`) so that [`Self::write_le`] / [`Self::read_le`]
 /// round-trip with the in-memory layout the codec sees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub struct Guid {
     pub data1: u32,
     pub data2: u16,
@@ -722,6 +723,7 @@ pub const VFW_E_NO_ALLOCATOR: u32 = 0x8004_0261;
 /// `AddRef` / `Release` imbalances and reuse pointers across
 /// `QueryInterface` calls.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ComObjectInfo {
     /// Guest virtual address of the COM object (= the pointer
     /// the codec returned to us).  For multiple-interface

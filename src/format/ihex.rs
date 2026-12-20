@@ -22,6 +22,7 @@ use super::text_records::{Case, hex_digits, hex_val, split_eol};
 
 /// One `:` record.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Record {
     /// Record type: `00` data, `01` end of file, `02` extended segment
     /// address, `03` start segment address, `04` extended linear
@@ -91,6 +92,7 @@ pub fn checksum(rtype: u8, addr: u16, data: &[u8]) -> u8 {
 
 /// A parsed Intel HEX file.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IhexFile {
     /// Bytes before the first record.
     pub prefix: Vec<u8>,

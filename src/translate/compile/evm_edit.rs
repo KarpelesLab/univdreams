@@ -88,6 +88,7 @@ use crate::translate::decompile::evm_lift::SlotNames;
 /// An edit that can't be compiled.
 #[derive(Debug, thiserror::Error)]
 #[error("{place}: {message}")]
+#[non_exhaustive]
 pub struct EvmEditError {
     /// `fn name, offset 0x…: statement text`, or a whole-file context.
     pub place: String,

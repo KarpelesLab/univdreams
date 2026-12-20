@@ -289,6 +289,7 @@ pub trait InstallSink {
 
 /// Caller-driven options consumed by [`process_msi`].
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct InstallOptions {
     /// Property overrides supplied by the caller (typically
     /// parsed from a `msiexec /i <pkg> PROP=VAL …` command
@@ -1102,6 +1103,7 @@ fn extract_file_bytes(
 /// caller to inspect — useful for tests and the
 /// `msiexec --report` style CLI flag.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct RecordingSink {
     /// Every emitted action in walk order.
     pub actions: Vec<InstallAction>,
@@ -1327,6 +1329,7 @@ struct EmulatorInstallSink<'a> {
 
 /// Captured DLL/EXE/script CustomAction awaiting execution.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PendingCustomAction {
     pub name: String,
     pub action_type: i32,
@@ -1546,6 +1549,7 @@ pub fn dispatch_msiexec_install(
 /// `call_guest` with the Sandbox's full register/registry
 /// access.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct PendingMsiInstall {
     /// `Binary.Name → bytes` map for DLL/EXE/script CAs.
     pub binaries: BTreeMap<String, Vec<u8>>,

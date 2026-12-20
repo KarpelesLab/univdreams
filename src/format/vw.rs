@@ -41,6 +41,7 @@ pub fn is_frf(bytes: &[u8]) -> bool {
 
 /// A piece of an ODX file: text, or a flash block's data.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OdxPiece<'a> {
     /// Text kept as it is.
     Text(&'a [u8]),
@@ -508,7 +509,8 @@ pub const SGO_MAGIC: &[u8; 17] = b"SGML Object File\0";
 pub const SGO_HEADER: usize = 49;
 
 /// One SGO data block.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct SgoBlock {
     /// Start address (24 bits).
     pub addr: u32,
@@ -528,7 +530,8 @@ pub struct SgoBlock {
 
 /// An SGO file laid out as the format's writer does: header, records,
 /// the data blocks back to back, then their offset table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Sgo {
     pub version: u32,
     pub checksum: u32,

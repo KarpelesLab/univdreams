@@ -56,6 +56,7 @@ pub enum FunctionSource {
 /// Consumers should treat zero size as "unknown" and resolve via boundary
 /// inference (next-function-start, end-of-section) when needed.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Function {
     pub addr: VAddr,
     pub size: u64,

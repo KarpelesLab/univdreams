@@ -121,6 +121,7 @@ pub enum PeKind {
 /// that matter for the modern format are `e_magic` (`"MZ"`)
 /// and `e_lfanew` (file offset of the PE signature).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DosHeader {
     pub e_magic: [u8; 2],
     pub e_cblp: u16,
@@ -216,6 +217,7 @@ impl DosHeader {
 /// `number_of_rva_and_sizes` field tells the encoder how many
 /// directory slots to emit.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OptionalHeader {
     pub magic: u16,
     pub major_linker_version: u8,
@@ -403,6 +405,7 @@ impl OptionalHeader {
 
 /// Parsed `IMAGE_FILE_HEADER` (a.k.a. COFF header).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CoffHeader {
     pub machine: u16,
     pub number_of_sections: u16,
@@ -418,6 +421,7 @@ pub struct CoffHeader {
 /// (their `aux_count` field on the preceding main symbol governs
 /// how many to skip).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CoffSymbol {
     /// The symbol's name. For "long" names (those whose first 4
     /// bytes are zero), the trailing 4 bytes index into the COFF
@@ -453,6 +457,7 @@ impl CoffSymbol {
 /// `'/'` followed by a decimal offset into the COFF string table,
 /// callers are responsible for resolving via the symbol table.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SectionHeader {
     pub name: [u8; 8],
     pub virtual_size: u32,
@@ -521,6 +526,7 @@ pub struct PeFile {
 /// One (RVA, size) pair from the optional header's data directory
 /// array. Both fields are zero when the entry is unused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DataDirectory {
     pub virtual_address: u32,
     pub size: u32,
@@ -1083,6 +1089,7 @@ impl PeFile {
 /// run time. Either `name` or `ordinal` is set (an import is
 /// either by-name or by-ordinal); rarely both, never neither.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PeImport {
     /// Run-time virtual address of the IAT slot — what the
     /// loader writes the resolved function pointer into, and
@@ -1101,6 +1108,7 @@ pub struct PeImport {
 
 /// One entry from a PE file's Export Address Table.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PeExport {
     /// The export's ordinal (Base + index). Always present in the
     /// EAT.

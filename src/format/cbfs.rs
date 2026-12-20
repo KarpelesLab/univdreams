@@ -37,6 +37,7 @@ fn be32(b: &[u8], o: usize) -> Option<u32> {
 
 /// One file, borrowing from the CBFS.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct File<'a> {
     /// Offset of the header in the CBFS.
     pub at: usize,
@@ -136,7 +137,8 @@ pub fn files(bytes: &[u8]) -> Option<Vec<File<'_>>> {
 }
 
 /// A legacy stage's little-endian header (`struct cbfs_stage`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct LegacyStage {
     pub compression: u32,
     pub entry: u64,
@@ -174,7 +176,8 @@ impl LegacyStage {
 }
 
 /// A SELF payload's segment (`struct cbfs_payload_segment`, big-endian).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Segment {
     pub seg_type: u32,
     pub compression: u32,

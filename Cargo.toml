@@ -119,6 +119,10 @@ name = "wma_r10_lsp"
 required-features = ["trace"]
 
 [[test]]
+name = "roundtrip_fixtures"
+required-features = ["cli"]
+
+[[test]]
 name = "re2_indeo5_dequant"
 required-features = ["trace"]
 

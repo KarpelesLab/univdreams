@@ -118,26 +118,22 @@ fn re2_indeo3_r21() {
 
     let out_size = width * height * 3;
     let first = fs::read(frames_dir.join("f0.bin")).expect("f0.bin");
-    let in_bih = Bih {
-        bi_size: 40,
-        width: width as i32,
-        height: height as i32,
-        planes: 1,
-        bit_count: 24,
-        compression: *b"IV32",
-        size_image: first.len() as u32,
-        ..Bih::default()
-    };
-    let out_bih = Bih {
-        bi_size: 40,
-        width: width as i32,
-        height: height as i32,
-        planes: 1,
-        bit_count: 24,
-        compression: [0; 4],
-        size_image: out_size,
-        ..Bih::default()
-    };
+    let mut in_bih = Bih::default();
+    in_bih.bi_size = 40;
+    in_bih.width = width as i32;
+    in_bih.height = height as i32;
+    in_bih.planes = 1;
+    in_bih.bit_count = 24;
+    in_bih.compression = *b"IV32";
+    in_bih.size_image = first.len() as u32;
+    let mut out_bih = Bih::default();
+    out_bih.bi_size = 40;
+    out_bih.width = width as i32;
+    out_bih.height = height as i32;
+    out_bih.planes = 1;
+    out_bih.bit_count = 24;
+    out_bih.compression = [0; 4];
+    out_bih.size_image = out_size;
     assert_eq!(
         sb.ic_decompress_query(hic, &in_bih, Some(&out_bih))
             .expect("query"),
@@ -187,10 +183,8 @@ fn re2_indeo3_r21() {
     writeln!(summary, "frame,in_bytes,rc,out_bytes,snapshots").unwrap();
     for fr in 0..nframes {
         let frame = fs::read(frames_dir.join(format!("f{fr}.bin"))).expect("frame");
-        let in_bih_f = Bih {
-            size_image: frame.len() as u32,
-            ..in_bih.clone()
-        };
+        let mut in_bih_f = Bih::default();
+        in_bih_f.size_image = frame.len() as u32;
         if let Some((lo, hi)) = watch {
             fs::write(
                 out_dir.join(format!("pre-f{fr}.bin")),

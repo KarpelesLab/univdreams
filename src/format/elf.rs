@@ -203,6 +203,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// fields is *not* part of a stability contract yet — invariants like
 /// `e_ehsize == EHDR64_SIZE` are enforced only at parse time.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Ehdr64 {
     pub e_ident: [u8; EI_NIDENT],
     pub e_type: u16,
@@ -415,6 +416,7 @@ impl Ehdr64 {
 
 /// Parsed ELF64 program header entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Phdr64 {
     pub p_type: u32,
     pub p_flags: u32,
@@ -499,6 +501,7 @@ impl Phdr64 {
 
 /// Parsed ELF64 section header entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Shdr64 {
     pub sh_name: u32,
     pub sh_type: u32,

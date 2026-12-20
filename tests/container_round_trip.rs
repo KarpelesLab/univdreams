@@ -389,38 +389,39 @@ fn dfuse_elements_are_parts_at_their_address() {
     use univdreams::format::dfu::{DfuSe, Element, Suffix, Target, crc};
     let mut name = vec![0u8; 255];
     name[..8].copy_from_slice(b"Internal");
-    let mut target = Target {
-        alternate: 0,
-        named: 1,
-        name,
-        size: 0,
-        elements: vec![
-            Element {
-                addr: 0x0800_0000,
-                data: vec![0x11; 100],
-            },
-            Element {
-                addr: 0x0800_4000,
-                data: vec![0x22; 8],
-            },
-        ],
-    };
+    let mut target = Target::default();
+    target.alternate = 0;
+    target.named = 1;
+    target.name = name;
+    target.size = 0;
+    target.elements = vec![
+        {
+            let mut element = Element::default();
+            element.addr = 0x0800_0000;
+            element.data = vec![0x11; 100];
+            element
+        },
+        {
+            let mut element = Element::default();
+            element.addr = 0x0800_4000;
+            element.data = vec![0x22; 8];
+            element
+        },
+    ];
     target.size = target.derived_size();
-    let mut d = DfuSe {
-        version: 1,
-        image_size: 0,
-        targets: vec![target],
-    };
+    let mut d = DfuSe::default();
+    d.version = 1;
+    d.image_size = 0;
+    d.targets = vec![target];
     d.image_size = u32::try_from(d.write_to_vec().len()).unwrap();
     let mut bytes = d.write_to_vec();
-    let s = Suffix {
-        device: 0x2200,
-        product: 0xDF11,
-        vendor: 0x0483,
-        dfu_version: 0x011A,
-        length: 16,
-        crc: 0,
-    };
+    let mut s = Suffix::default();
+    s.device = 0x2200;
+    s.product = 0xDF11;
+    s.vendor = 0x0483;
+    s.dfu_version = 0x011A;
+    s.length = 16;
+    s.crc = 0;
     bytes.extend_from_slice(&s.write_to_vec()[..12]);
     let c = crc(&bytes);
     bytes.extend_from_slice(&c.to_le_bytes());
@@ -447,15 +448,14 @@ fn uf2_blocks_make_runs_over_segments() {
     use univdreams::format::uf2::{Block, DATA};
     let mut bytes = Vec::new();
     for i in 0..3u32 {
-        let b = Block {
-            flags: 0x2000,
-            addr: 0x2000 + i * 256,
-            block_no: i,
-            num_blocks: 3,
-            family: 0x68ED_2B88,
-            data: vec![u8::try_from(i).unwrap(); 256],
-            pad: vec![0; DATA - 256],
-        };
+        let mut b = Block::default();
+        b.flags = 0x2000;
+        b.addr = 0x2000 + i * 256;
+        b.block_no = i;
+        b.num_blocks = 3;
+        b.family = 0x68ED_2B88;
+        b.data = vec![u8::try_from(i).unwrap(); 256];
+        b.pad = vec![0; DATA - 256];
         bytes.extend(b.write_to_vec());
     }
     let ast = round_trip(&bytes, "uf2", None);
@@ -474,22 +474,21 @@ fn android_boot_image_parts() {
     let ramdisk = fixture("hello-gcc13-O0.gz");
     let mut cmdline = vec![0u8; 512];
     cmdline[..14].copy_from_slice(b"console=ttyS0 ");
-    let img = BootImage {
-        kernel_size: 3000,
-        kernel_addr: 0x1000_8000,
-        ramdisk_size: u32::try_from(ramdisk.len()).unwrap(),
-        ramdisk_addr: 0x1100_0000,
-        second_size: 0,
-        second_addr: 0x10F0_0000,
-        tags_addr: 0x1000_0100,
-        page_size: 2048,
-        header_version: 0,
-        os_version: 0,
-        name: vec![0; 16],
-        cmdline,
-        id: vec![7; 32],
-        extra_cmdline: vec![0; 1024],
-    };
+    let mut img = BootImage::default();
+    img.kernel_size = 3000;
+    img.kernel_addr = 0x1000_8000;
+    img.ramdisk_size = u32::try_from(ramdisk.len()).unwrap();
+    img.ramdisk_addr = 0x1100_0000;
+    img.second_size = 0;
+    img.second_addr = 0x10F0_0000;
+    img.tags_addr = 0x1000_0100;
+    img.page_size = 2048;
+    img.header_version = 0;
+    img.os_version = 0;
+    img.name = vec![0; 16];
+    img.cmdline = cmdline;
+    img.id = vec![7; 32];
+    img.extra_cmdline = vec![0; 1024];
     let mut bytes = img.header();
     bytes.resize(2048, 0);
     bytes.extend_from_slice(&kernel);
@@ -599,33 +598,38 @@ fn fmap_areas_name_the_pieces() {
         n[..s.len()].copy_from_slice(s.as_bytes());
         n
     };
-    let map = Fmap {
-        major: 1,
-        minor: 1,
-        base: 0xFF00_0000,
-        size: 0x4000,
-        name: name("FLASH"),
-        areas: vec![
-            Area {
-                offset: 0,
-                size: 0x4000,
-                name: name("WHOLE"),
-                flags: 0,
-            },
-            Area {
-                offset: 0x1000,
-                size: 0x1000,
-                name: name("RW-A"),
-                flags: 0,
-            },
-            Area {
-                offset: 0x3000,
-                size: 0x1000,
-                name: name("FMAP"),
-                flags: 1,
-            },
-        ],
-    };
+    let mut map = Fmap::default();
+    map.major = 1;
+    map.minor = 1;
+    map.base = 0xFF00_0000;
+    map.size = 0x4000;
+    map.name = name("FLASH");
+    map.areas = vec![
+        {
+            let mut area = Area::default();
+            area.offset = 0;
+            area.size = 0x4000;
+            area.name = name("WHOLE");
+            area.flags = 0;
+            area
+        },
+        {
+            let mut area = Area::default();
+            area.offset = 0x1000;
+            area.size = 0x1000;
+            area.name = name("RW-A");
+            area.flags = 0;
+            area
+        },
+        {
+            let mut area = Area::default();
+            area.offset = 0x3000;
+            area.size = 0x1000;
+            area.name = name("FMAP");
+            area.flags = 1;
+            area
+        },
+    ];
     let mut image = vec![0xFF; 0x4000];
     for (i, c) in image[0x1000..0x1100].iter_mut().enumerate() {
         *c = u8::try_from(i).unwrap();
@@ -682,12 +686,14 @@ fn cbfs_sample(code: &[u8], text: &[u8]) -> Vec<u8> {
     let mut img = cbfs_file("cbfs master header", cbfs::TYPE_CBFSHEADER, &[], &master);
     // A legacy stage, LZMA-compressed.
     let packed = cbfs::lzma_compress(code);
-    let mut stage = LegacyStage {
-        compression: 1,
-        entry: 0x10_0000,
-        load: 0x10_0000,
-        len: u32::try_from(packed.len()).unwrap(),
-        memlen: 0x1000,
+    let mut stage = {
+        let mut legacy_stage = LegacyStage::default();
+        legacy_stage.compression = 1;
+        legacy_stage.entry = 0x10_0000;
+        legacy_stage.load = 0x10_0000;
+        legacy_stage.len = u32::try_from(packed.len()).unwrap();
+        legacy_stage.memlen = 0x1000;
+        legacy_stage
     }
     .write()
     .to_vec();
@@ -722,21 +728,25 @@ fn cbfs_sample(code: &[u8], text: &[u8]) -> Vec<u8> {
     // A payload: a compressed code segment and the entry.
     let seg_data = cbfs::lzma_compress(code);
     let segs = [
-        Segment {
-            seg_type: 0x434F_4445,
-            compression: 1,
-            offset: 56,
-            load_addr: 0x80_0000,
-            len: u32::try_from(seg_data.len()).unwrap(),
-            mem_len: 0x2000,
+        {
+            let mut segment = Segment::default();
+            segment.seg_type = 0x434F_4445;
+            segment.compression = 1;
+            segment.offset = 56;
+            segment.load_addr = 0x80_0000;
+            segment.len = u32::try_from(seg_data.len()).unwrap();
+            segment.mem_len = 0x2000;
+            segment
         },
-        Segment {
-            seg_type: cbfs::SEGMENT_ENTRY,
-            compression: 0,
-            offset: 0,
-            load_addr: 0x80_0010,
-            len: 0,
-            mem_len: 0,
+        {
+            let mut segment = Segment::default();
+            segment.seg_type = cbfs::SEGMENT_ENTRY;
+            segment.compression = 0;
+            segment.offset = 0;
+            segment.load_addr = 0x80_0010;
+            segment.len = 0;
+            segment.mem_len = 0;
+            segment
         },
     ];
     let payload = cbfs::write_self(&segs, &[&seg_data, &[]]);
@@ -1136,23 +1146,24 @@ fn sgo_zlib_block_is_inflated() {
     let mut z = vec![0x78, 0xDA];
     z.extend(Deflater::Zlib(9).deflate(&payload));
     z.extend(adler32(&payload).to_be_bytes());
-    let sgo = Sgo {
-        version: 2,
-        checksum: 0,
-        records: [49, 50, 51, 52, 53],
-        meta: vec![0xFF; 8],
-        blocks: vec![SgoBlock {
-            addr: 0x2_0000,
-            format: 0x10,
-            size: u32::try_from(payload.len()).unwrap(),
-            erase_start: 0x2_0000,
-            erase_end: 0x2_FFFF,
-            check_start: 0x2_0000,
-            check_end: 0x2_FFFF,
-            checksum: [0, 0],
-            data: z,
-        }],
-    };
+    let mut sgo = Sgo::default();
+    sgo.version = 2;
+    sgo.checksum = 0;
+    sgo.records = [49, 50, 51, 52, 53];
+    sgo.meta = vec![0xFF; 8];
+    sgo.blocks = vec![{
+        let mut sgo_block = SgoBlock::default();
+        sgo_block.addr = 0x2_0000;
+        sgo_block.format = 0x10;
+        sgo_block.size = u32::try_from(payload.len()).unwrap();
+        sgo_block.erase_start = 0x2_0000;
+        sgo_block.erase_end = 0x2_FFFF;
+        sgo_block.check_start = 0x2_0000;
+        sgo_block.check_end = 0x2_FFFF;
+        sgo_block.checksum = [0, 0];
+        sgo_block.data = z;
+        sgo_block
+    }];
     let bytes = sgo.write_derived();
     let ast = round_trip(&bytes, "sgo", None);
     let out = univdreams::ast::emit(&ast);
@@ -1163,27 +1174,28 @@ fn sgo_zlib_block_is_inflated() {
 
 fn sgo_blocks() {
     use univdreams::format::vw::{Sgo, SgoBlock};
-    let block = |addr: u32, format: u8, data: Vec<u8>| SgoBlock {
-        addr,
-        format,
-        size: u32::try_from(data.len()).unwrap(),
-        erase_start: addr,
-        erase_end: addr + 0xFF,
-        check_start: addr,
-        check_end: addr + 0xFF,
-        checksum: [0x12, 0x34],
-        data,
+    let block = |addr: u32, format: u8, data: Vec<u8>| {
+        let mut sgo_block = SgoBlock::default();
+        sgo_block.addr = addr;
+        sgo_block.format = format;
+        sgo_block.size = u32::try_from(data.len()).unwrap();
+        sgo_block.erase_start = addr;
+        sgo_block.erase_end = addr + 0xFF;
+        sgo_block.check_start = addr;
+        sgo_block.check_end = addr + 0xFF;
+        sgo_block.checksum = [0x12, 0x34];
+        sgo_block.data = data;
+        sgo_block
     };
-    let sgo = Sgo {
-        version: 2,
-        checksum: 0,
-        records: [49, 70, 80, 90, 95],
-        meta: (0..60u8).map(|b| b ^ 0xFF).collect(),
-        blocks: vec![
-            block(0x8000, 0, [0x74, 0x01].repeat(40)),
-            block(0x9000, 0x11, vec![0x20; 100]),
-        ],
-    };
+    let mut sgo = Sgo::default();
+    sgo.version = 2;
+    sgo.checksum = 0;
+    sgo.records = [49, 70, 80, 90, 95];
+    sgo.meta = (0..60u8).map(|b| b ^ 0xFF).collect();
+    sgo.blocks = vec![
+        block(0x8000, 0, [0x74, 0x01].repeat(40)),
+        block(0x9000, 0x11, vec![0x20; 100]),
+    ];
     let bytes = sgo.write_derived();
     let ast = round_trip(&bytes, "sgo", Some("8051"));
     let out = univdreams::ast::emit(&ast);
@@ -1269,17 +1281,16 @@ fn lha_member(name: &str, time: u32, data: &[u8], stream: Option<Vec<u8>>) -> Ve
         Some(s) => (*b"-lh5-", s),
         None => (*b"-lh0-", data.to_vec()),
     };
-    let h = Header {
-        method,
-        csize: u32::try_from(stored.len()).unwrap(),
-        osize: u32::try_from(data.len()).unwrap(),
-        time,
-        attr: 0x20,
-        name: name.as_bytes().to_vec(),
-        crc: crc16(data),
-        os: 0x20,
-        sum: 0,
-    };
+    let mut h = Header::default();
+    h.method = method;
+    h.csize = u32::try_from(stored.len()).unwrap();
+    h.osize = u32::try_from(data.len()).unwrap();
+    h.time = time;
+    h.attr = 0x20;
+    h.name = name.as_bytes().to_vec();
+    h.crc = crc16(data);
+    h.os = 0x20;
+    h.sum = 0;
     let mut out = h.write_derived();
     out.extend(stored);
     out.push(0);

@@ -37,6 +37,7 @@ fn head_bytes_attr(attrs: &[Attribute]) -> Option<&[u8]> {
 
 /// One function lowered to bytes.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct LoweredFunction {
     pub name: String,
     pub addr: Option<u64>,
@@ -1038,6 +1039,7 @@ fn lower_jump_table_bytes(
 
 /// One section lowered to its on-disk bytes.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct LoweredSection {
     pub name: String,
     pub addr: u64,

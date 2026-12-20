@@ -10,6 +10,7 @@ pub const MAGIC: &[u8; 8] = b"!<arch>\n";
 
 /// One member's header fields, as written (space-padded ASCII).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Member {
     /// `ar_name` (16 bytes).
     pub name: [u8; 16],
@@ -73,6 +74,7 @@ impl Member {
 
 /// A parsed archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ArFile {
     pub members: Vec<Member>,
     /// Bytes after the last member that don't make one.

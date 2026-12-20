@@ -29,6 +29,7 @@ fn u32_at(b: &[u8], o: usize) -> Option<u32> {
 
 /// The header fields local and central entries share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Common {
     pub version: u16,
     pub flags: u16,
@@ -66,6 +67,7 @@ impl Common {
 
 /// A data descriptor after an entry's data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Descriptor {
     /// Starts with `PK\7\8`.
     pub signature: bool,
@@ -107,6 +109,7 @@ impl Descriptor {
 /// One entry: its local header, data and descriptor, and its central
 /// directory record.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Entry<'a> {
     /// Bytes between the previous entry and this one's local header.
     pub before: &'a [u8],
@@ -128,6 +131,7 @@ pub struct Entry<'a> {
 
 /// The end-of-central-directory record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct End {
     pub disk: u16,
     pub cd_disk: u16,
@@ -139,6 +143,7 @@ pub struct End {
 
 /// A parsed archive, borrowing from its bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Zip<'a> {
     pub entries: Vec<Entry<'a>>,
     /// Bytes between the last entry and the central directory.

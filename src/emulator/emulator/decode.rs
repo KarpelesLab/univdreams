@@ -18,6 +18,7 @@ use super::regs::{Reg16, Reg32, Regs};
 
 /// Decoded ModR/M byte.
 #[derive(Copy, Clone, Debug)]
+#[non_exhaustive]
 pub struct ModRm {
     /// `mod` field (bits 7:6). Two bits, 0..=3.
     pub mode: u8,
@@ -41,6 +42,7 @@ impl ModRm {
 
 /// Decoded SIB (scale-index-base) byte.
 #[derive(Copy, Clone, Debug)]
+#[non_exhaustive]
 pub struct Sib {
     pub scale: u8,
     pub index: u8,

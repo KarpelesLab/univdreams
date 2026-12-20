@@ -26,6 +26,7 @@ const HOST_DLL: &str = "host-com-r31.host";
 
 /// One AMT captured from the codec's `IPin::EnumMediaTypes` walk.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CapturedAmt {
     pub amt_addr: u32,
     pub majortype: Guid,
@@ -46,6 +47,7 @@ impl CapturedAmt {
 
 /// One decoded sample captured by `HostIMemInputPin::Receive`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ReceivedSample {
     pub data: Vec<u8>,
     pub sync_point: bool,

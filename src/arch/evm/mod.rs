@@ -45,6 +45,7 @@ pub const PUSH32: u8 = 0x7f;
 
 /// One decoded EVM instruction.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DecodedInsn {
     /// Code offset of the opcode byte.
     pub addr: VAddr,

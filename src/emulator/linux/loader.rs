@@ -65,6 +65,7 @@ const INTERP_BASE: u32 = 0x3000_0000;
 /// The result of loading a static ELF: where to start executing, the
 /// initial stack pointer, and the program break.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ElfImage {
     pub entry: u32,
     pub stack_ptr: u32,

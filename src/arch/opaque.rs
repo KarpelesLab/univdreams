@@ -79,10 +79,17 @@ pub fn elf_machine_name(e_machine: u16) -> Option<&'static str> {
 }
 
 /// Codec for an architecture univdreams can't decode yet.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct OpaqueCodec;
 
 impl OpaqueCodec {
+    /// The codec.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self
+    }
+
     fn unsupported(operation: &'static str) -> ArchError {
         ArchError::Unsupported {
             arch: "opaque",

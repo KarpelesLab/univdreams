@@ -150,7 +150,8 @@ fn le24(b: &[u8], at: usize) -> Option<u32> {
 pub const ERASE_POLARITY: u32 = 0x800;
 
 /// An `EFI_FIRMWARE_VOLUME_HEADER`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct FvHeader {
     /// The first 16 bytes (zero, or a reset vector).
     pub zero_vector: [u8; 16],
@@ -302,7 +303,8 @@ pub const FILETYPE_PAD: u8 = 0xF0;
 pub const FILETYPE_RAW: u8 = 0x01;
 
 /// An `EFI_FFS_FILE_HEADER` (or `EFI_FFS_FILE_HEADER2`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct FileHeader {
     pub name: Guid,
     pub header_checksum: u8,
@@ -401,6 +403,7 @@ impl FileHeader {
 /// One FFS file in a volume: its offset from the volume start, header
 /// and data.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FvFile<'a> {
     pub offset: usize,
     pub header: FileHeader,
@@ -437,6 +440,7 @@ pub fn fv_files<'a>(fv: &'a [u8], h: &FvHeader) -> Option<(Vec<FvFile<'a>>, usiz
 
 /// An `EFI_COMMON_SECTION_HEADER` (or `…2` with a 32-bit size).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SectionHeader {
     pub section_type: u8,
     /// The 24-bit size field.
@@ -525,6 +529,7 @@ pub mod section {
 
 /// One section: its offset in the run, header and body.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Section<'a> {
     pub offset: usize,
     pub header: SectionHeader,
@@ -571,6 +576,7 @@ pub const FLASH_SIGNATURE: u32 = 0x0FF0_A55A;
 /// A flash region: its index (0 descriptor, 1 BIOS, 2 ME, 3 GbE, 4
 /// platform data, …) and byte range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Region {
     pub index: usize,
     pub start: usize,
@@ -675,6 +681,7 @@ pub fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// `EFI_CAPSULE_HEADER`: GUID, header size, flags, image size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CapsuleHeader {
     pub guid: Guid,
     pub header_size: u32,
@@ -742,6 +749,7 @@ static ENCODED: std::sync::Mutex<Vec<(u64, Vec<u8>)>> = std::sync::Mutex::new(Ve
 
 /// A compressor whose streams sections hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Codec {
     Tiano,
     Efi,

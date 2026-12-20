@@ -29,6 +29,7 @@ pub const FIELDS: [(&str, usize, usize); 17] = [
 
 /// One member: its header block, data and the padding after the data.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Entry {
     pub header: [u8; 512],
     pub data: Vec<u8>,
@@ -104,6 +105,7 @@ fn has_data(typeflag: u8) -> bool {
 
 /// A parsed archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TarFile {
     pub entries: Vec<Entry>,
     /// The end-of-archive blocks and whatever follows.

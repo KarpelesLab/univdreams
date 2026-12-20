@@ -165,6 +165,7 @@ pub fn named_language(arch: &str) -> Option<&str> {
 
 /// How to read the bytes from an address on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Mode {
     /// Instructions, with a context field set first (ARM's `TMode`).
     Context(&'static str, i64),
@@ -289,6 +290,7 @@ pub fn disassemble(
 
 /// One instruction an [`InsnDecoder`] read.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Decoded {
     /// Its length in bytes.
     pub len: usize,

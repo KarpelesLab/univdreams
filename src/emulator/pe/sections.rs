@@ -10,6 +10,7 @@ use crate::emulator::emulator::mmu::{Mmu, Perm};
 /// `IMAGE_SECTION_HEADER` and the runtime layout choices we
 /// make.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Section {
     pub name: String,
     /// Final VA where this section was mapped.

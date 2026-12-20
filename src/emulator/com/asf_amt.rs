@@ -175,6 +175,7 @@ impl std::error::Error for AsfParseError {}
 /// blueprint a downstream `stage_audio_am_media_type` consumes to
 /// populate the `AM_MEDIA_TYPE` it hands the splitter.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AmtBlueprint {
     /// `wFormatTag` — `0x0160` (WMA1), `0x0161` (WMA2), etc.
     pub format_tag: u16,

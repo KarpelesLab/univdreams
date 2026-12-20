@@ -62,6 +62,7 @@ impl Endian {
 /// C28x has a key and eight initialization or reserved words before
 /// the entry point. C6000 starts directly with the entry point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Header {
     C28x { key: u16, registers: [u16; 8] },
     C6000,
@@ -81,6 +82,7 @@ impl Header {
 /// One load operation, in file order. Overlapping destinations are
 /// possible and remain separate operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Block {
     /// Destination as written, in the target's address units.
     pub addr: u32,
@@ -93,6 +95,7 @@ pub struct Block {
 /// §12.14.1). Prefix and suffix include the STX/ETX framing. A line
 /// break replaces the ordinary separator every `columns` groups.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AsciiHex {
     pub group: usize,
     pub columns: usize,
@@ -190,6 +193,7 @@ impl AsciiHex {
 
 /// One boot table including its terminating zero count.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BootTable {
     pub ascii: Option<AsciiHex>,
     pub header: Header,

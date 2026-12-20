@@ -22,8 +22,8 @@ use crate::analysis::function_map::{Function, FunctionSource};
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum EhFrameError {
-    #[error("gimli rejected the .eh_frame section: {0}")]
-    Gimli(gimli::Error),
+    #[error("the .eh_frame section is malformed: {0}")]
+    Dwarf(#[source] crate::debug::DwarfError),
 }
 
 /// Walk every FDE in `.eh_frame` and return one [`Function`] per entry.
@@ -53,13 +53,16 @@ pub fn discover_from_eh_frame(elf: &Elf64File) -> Result<Vec<Function>, EhFrameE
 
     let mut entries = eh_frame.entries(&bases);
     let mut out = Vec::new();
-    while let Some(entry) = entries.next().map_err(EhFrameError::Gimli)? {
+    while let Some(entry) = entries
+        .next()
+        .map_err(|e| EhFrameError::Dwarf(crate::debug::DwarfError::new(e)))?
+    {
         let CieOrFde::Fde(partial) = entry else {
             continue;
         };
         let fde = partial
             .parse(EhFrame::cie_from_offset)
-            .map_err(EhFrameError::Gimli)?;
+            .map_err(|e| EhFrameError::Dwarf(crate::debug::DwarfError::new(e)))?;
         let start = fde.initial_address();
         let len = fde.len();
         out.push(Function {

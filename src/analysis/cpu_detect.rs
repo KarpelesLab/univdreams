@@ -39,6 +39,7 @@ pub enum Endian {
 
 /// A candidate architecture.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Cpu {
     /// The name `ud decompile --arch` takes and a raw image's module
     /// records (`arm`, `thumb`, `ppc`, `c166`, …).
@@ -58,6 +59,7 @@ pub struct Cpu {
 
 /// What [`detect_cpu`] found.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct CpuGuess {
     /// The candidate.
     pub cpu: &'static Cpu,
@@ -69,6 +71,7 @@ pub struct CpuGuess {
 
 /// One candidate's score, from [`cpu_scores`].
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct CpuScore {
     pub cpu: &'static Cpu,
     pub score: f64,
@@ -549,6 +552,7 @@ fn sample(bytes: &[u8]) -> Vec<&[u8]> {
 
 /// What one signature found, from [`explain`].
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct SignatureScore {
     /// The signature, as written in [`CPUS`].
     pub signature: &'static str,

@@ -9,6 +9,7 @@ use crate::arch::codec::{ArchCodec, ArchError, EncodeHints};
 
 /// Stateless 6502 codec.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct M6502Codec;
 
 impl ArchCodec for M6502Codec {

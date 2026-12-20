@@ -166,6 +166,7 @@ pub enum YieldRequest {
 /// Scheduler-owned bookkeeping that lives alongside the
 /// [`crate::emulator::win32::HostState::threads`] table.
 #[derive(Default)]
+#[non_exhaustive]
 pub struct Scheduler {
     /// Wait-object table. Handles are
     /// `WAIT_OBJECT_HANDLE_BASE + next_handle_index`.
@@ -208,6 +209,7 @@ pub struct Scheduler {
 /// counter tracks how many ends are still open so the read
 /// side can return EOF when the writer is gone.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct PipeBuffer {
     /// In-flight bytes — written but not yet read.
     pub bytes: std::collections::VecDeque<u8>,

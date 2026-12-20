@@ -58,6 +58,7 @@ pub fn decode_block(block: &[u8], out: &mut Vec<u8>, limit: usize) -> Option<()>
 
 /// An LZ4 frame's header fields that matter for decoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FrameInfo {
     /// Blocks may match into earlier blocks.
     pub linked: bool,

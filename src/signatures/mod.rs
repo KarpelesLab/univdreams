@@ -64,6 +64,7 @@ macro_rules! pat_byte {
 
 /// One named byte pattern.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Signature {
     /// The function's canonical name.
     pub name: &'static str,
@@ -74,6 +75,7 @@ pub struct Signature {
 
 /// One match: a [`Signature`] hit at a specific virtual address.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Match {
     pub addr: u64,
     pub name: &'static str,

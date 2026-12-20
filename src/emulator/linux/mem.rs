@@ -11,7 +11,9 @@ use crate::emulator::emulator::{Mmu, Perm, Trap};
 
 /// What the syscall kernel and the static-ELF loader need from guest memory.
 /// Reads are `&self`; writes and mappings are `&mut self`.
-pub trait GuestMem {
+///
+/// Sealed: only this crate implements it.
+pub trait GuestMem: crate::sealed::Sealed {
     /// # Errors
     /// [`Trap`] on an unmapped / unreadable address.
     fn load8(&self, addr: u32) -> Result<u8, Trap>;
@@ -52,6 +54,7 @@ pub trait GuestMem {
 
 /// The interpreter's sparse, permission-checked MMU is the canonical
 /// [`GuestMem`].
+impl crate::sealed::Sealed for Mmu {}
 impl GuestMem for Mmu {
     fn load8(&self, addr: u32) -> Result<u8, Trap> {
         Mmu::load8(self, addr)

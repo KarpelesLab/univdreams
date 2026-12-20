@@ -106,16 +106,14 @@ fn run_enc(out_dir: &PathBuf) {
     assert!(input.len() >= fsz * n, "input too short");
     let (mut sb, hic) = new_sandbox();
     sb.cpu.enable_trace_ring(64);
-    let in_bih = Bih {
-        bi_size: 40,
-        width: width as i32,
-        height: height as i32,
-        planes: 1,
-        bit_count: 24,
-        compression: [0; 4],
-        size_image: fsz as u32,
-        ..Bih::default()
-    };
+    let mut in_bih = Bih::default();
+    in_bih.bi_size = 40;
+    in_bih.width = width as i32;
+    in_bih.height = height as i32;
+    in_bih.planes = 1;
+    in_bih.bit_count = 24;
+    in_bih.compression = [0; 4];
+    in_bih.size_image = fsz as u32;
     let gf = sb.ic_compress_get_format(hic, &in_bih);
     let out_bih = match gf {
         Ok((lr, b)) => {
@@ -255,26 +253,22 @@ fn run_dec(out_dir: &PathBuf) {
         other => panic!("unknown R18_PIX {other}"),
     };
     let first = fs::read(&frames[0]).expect("read frame");
-    let mut in_bih = Bih {
-        bi_size: 40,
-        width: width as i32,
-        height: height as i32,
-        planes: 1,
-        bit_count: 24,
-        compression: *b"IV50",
-        size_image: first.len() as u32,
-        ..Bih::default()
-    };
-    let out_bih = Bih {
-        bi_size: 40,
-        width: width as i32,
-        height: height as i32,
-        planes: 1,
-        bit_count,
-        compression,
-        size_image: size,
-        ..Bih::default()
-    };
+    let mut in_bih = Bih::default();
+    in_bih.bi_size = 40;
+    in_bih.width = width as i32;
+    in_bih.height = height as i32;
+    in_bih.planes = 1;
+    in_bih.bit_count = 24;
+    in_bih.compression = *b"IV50";
+    in_bih.size_image = first.len() as u32;
+    let mut out_bih = Bih::default();
+    out_bih.bi_size = 40;
+    out_bih.width = width as i32;
+    out_bih.height = height as i32;
+    out_bih.planes = 1;
+    out_bih.bit_count = bit_count;
+    out_bih.compression = compression;
+    out_bih.size_image = size;
     let q = sb
         .ic_decompress_query(hic, &in_bih, Some(&out_bih))
         .expect("query");

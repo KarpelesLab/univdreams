@@ -328,6 +328,7 @@ fn elf_load_regions(bytes: &[u8]) -> Vec<(u32, u64, crate::emulator::emulator::P
 }
 
 /// One sandbox instance per loaded codec DLL.
+#[non_exhaustive]
 pub struct Sandbox {
     pub mmu: Mmu,
     pub cpu: Cpu,

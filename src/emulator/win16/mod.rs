@@ -1106,6 +1106,7 @@ fn stub_set_windows_hook_ex(
 
 /// A resource parsed from the loaded NE module, with its data.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct LoadedResource {
     pub type_id: crate::format::ne::ResId,
     pub name_id: crate::format::ne::ResId,

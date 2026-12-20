@@ -16,6 +16,7 @@ use crate::ast::Item;
 
 /// A CPU a hand-written decoder reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Native {
     /// x86 of this bitness.
     X86(Bitness),

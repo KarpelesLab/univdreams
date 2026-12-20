@@ -53,6 +53,7 @@ pub const SW_C3: u16 = 1 << 14;
 /// a status word. Tag word is implicit in `FpuState::tag`:
 /// each entry is either `Empty` (free) or `Valid(f64)`.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct FpuState {
     /// Stack values in physical (not architectural) order.
     /// `regs[(top + i) & 7]` is `ST(i)` for i in 0..8.

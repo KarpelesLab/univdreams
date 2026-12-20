@@ -11,7 +11,8 @@ pub const HEADER_LEN: usize = 56;
 pub const AREA_LEN: usize = 42;
 
 /// One area.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Area {
     pub offset: u32,
     pub size: u32,
@@ -21,7 +22,8 @@ pub struct Area {
 }
 
 /// A parsed table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Fmap {
     pub major: u8,
     pub minor: u8,

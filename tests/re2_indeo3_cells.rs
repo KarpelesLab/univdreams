@@ -109,26 +109,22 @@ fn re2_indeo3_cells() {
         std::str::from_utf8(&compression).unwrap_or("?")
     );
     let first = fs::read(frames_dir.join("f0.bin")).expect("f0.bin");
-    let in_bih = Bih {
-        bi_size: 40,
-        width: width as i32,
-        height: height as i32,
-        planes: 1,
-        bit_count: 24,
-        compression: *b"IV32",
-        size_image: first.len() as u32,
-        ..Bih::default()
-    };
-    let out_bih = Bih {
-        bi_size: 40,
-        width: width as i32,
-        height: height as i32,
-        planes,
-        bit_count,
-        compression,
-        size_image: out_size,
-        ..Bih::default()
-    };
+    let mut in_bih = Bih::default();
+    in_bih.bi_size = 40;
+    in_bih.width = width as i32;
+    in_bih.height = height as i32;
+    in_bih.planes = 1;
+    in_bih.bit_count = 24;
+    in_bih.compression = *b"IV32";
+    in_bih.size_image = first.len() as u32;
+    let mut out_bih = Bih::default();
+    out_bih.bi_size = 40;
+    out_bih.width = width as i32;
+    out_bih.height = height as i32;
+    out_bih.planes = planes;
+    out_bih.bit_count = bit_count;
+    out_bih.compression = compression;
+    out_bih.size_image = out_size;
     let q = sb
         .ic_decompress_query(hic, &in_bih, Some(&out_bih))
         .expect("query");
@@ -187,10 +183,8 @@ fn re2_indeo3_cells() {
 
     for fr in 0..nframes {
         let frame = fs::read(frames_dir.join(format!("f{fr}.bin"))).expect("frame");
-        let in_bih_f = Bih {
-            size_image: frame.len() as u32,
-            ..in_bih.clone()
-        };
+        let mut in_bih_f = Bih::default();
+        in_bih_f.size_image = frame.len() as u32;
         if watch_cells {
             sb.cpu.register_snapshots_cap = 8_000_000;
             for wp in [

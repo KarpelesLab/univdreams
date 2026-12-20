@@ -2102,10 +2102,8 @@ fn qtcodec_list(
     // First load the --stage-vfs trees into a temporary
     // context so we can carry their contents across.
     {
-        let mut tmp_ctx = univdreams::emulator::context::Context {
-            vfs: Some(univdreams::emulator::fsmount::MountTable::new()),
-            ..univdreams::emulator::context::Context::default()
-        };
+        let mut tmp_ctx = univdreams::emulator::context::Context::default();
+        tmp_ctx.vfs = Some(univdreams::emulator::fsmount::MountTable::new());
         for d in stage_vfs {
             let n = stage_dir_into_vfs(&mut tmp_ctx, d)
                 .with_context(|| format!("stage {}", d.display()))?;
@@ -2706,26 +2704,22 @@ fn vfw_probe(
     }
 
     // ICDecompressQuery with an RGB24 default.
-    let in_bih = univdreams::emulator::Bih {
-        bi_size: 40,
-        width: width as i32,
-        height: height as i32,
-        planes: 1,
-        bit_count: 24,
-        compression: fcc_handler_u32.to_le_bytes(),
-        size_image: 0,
-        ..univdreams::emulator::Bih::default()
-    };
-    let out_bih = univdreams::emulator::Bih {
-        bi_size: 40,
-        width: width as i32,
-        height: height as i32,
-        planes: 1,
-        bit_count: pix_format.bi_bit_count(),
-        compression: pix_format.bi_compression(),
-        size_image: width * height * pix_format.bytes_per_pixel(),
-        ..univdreams::emulator::Bih::default()
-    };
+    let mut in_bih = univdreams::emulator::Bih::default();
+    in_bih.bi_size = 40;
+    in_bih.width = width as i32;
+    in_bih.height = height as i32;
+    in_bih.planes = 1;
+    in_bih.bit_count = 24;
+    in_bih.compression = fcc_handler_u32.to_le_bytes();
+    in_bih.size_image = 0;
+    let mut out_bih = univdreams::emulator::Bih::default();
+    out_bih.bi_size = 40;
+    out_bih.width = width as i32;
+    out_bih.height = height as i32;
+    out_bih.planes = 1;
+    out_bih.bit_count = pix_format.bi_bit_count();
+    out_bih.compression = pix_format.bi_compression();
+    out_bih.size_image = width * height * pix_format.bytes_per_pixel();
     match sandbox.ic_decompress_query(hic, &in_bih, Some(&out_bih)) {
         Ok(q) => println!(
             "[probe] ICDecompressQuery({}x{} {:?} → {:?}) = {} (0 = ICERR_OK)",
@@ -2802,26 +2796,22 @@ fn decode_cmd(
 
     // `in_bih` for the format-query uses the first frame's size; each
     // decode below rebuilds it with that frame's byte length.
-    let in_bih = univdreams::emulator::Bih {
-        bi_size: 40,
-        width: width as i32,
-        height: height as i32,
-        planes: 1,
-        bit_count: 24,
-        compression: fcc_handler_u32.to_le_bytes(),
-        size_image: u32::try_from(frames[0].len()).unwrap_or(u32::MAX),
-        ..univdreams::emulator::Bih::default()
-    };
-    let out_bih = univdreams::emulator::Bih {
-        bi_size: 40,
-        width: width as i32,
-        height: height as i32,
-        planes: 1,
-        bit_count: pix_format.bi_bit_count(),
-        compression: pix_format.bi_compression(),
-        size_image: width * height * pix_format.bytes_per_pixel(),
-        ..univdreams::emulator::Bih::default()
-    };
+    let mut in_bih = univdreams::emulator::Bih::default();
+    in_bih.bi_size = 40;
+    in_bih.width = width as i32;
+    in_bih.height = height as i32;
+    in_bih.planes = 1;
+    in_bih.bit_count = 24;
+    in_bih.compression = fcc_handler_u32.to_le_bytes();
+    in_bih.size_image = u32::try_from(frames[0].len()).unwrap_or(u32::MAX);
+    let mut out_bih = univdreams::emulator::Bih::default();
+    out_bih.bi_size = 40;
+    out_bih.width = width as i32;
+    out_bih.height = height as i32;
+    out_bih.planes = 1;
+    out_bih.bit_count = pix_format.bi_bit_count();
+    out_bih.compression = pix_format.bi_compression();
+    out_bih.size_image = width * height * pix_format.bytes_per_pixel();
 
     let hic = sandbox
         .ic_open(fcc_type, fcc_handler_u32, ICMODE_DECOMPRESS)
@@ -2870,16 +2860,14 @@ fn decode_cmd(
     // (1) standalone decodes once its reference frame has run.
     let mut last_decoded: Vec<u8> = Vec::new();
     for (i, frame) in frames.iter().enumerate() {
-        let frame_bih = univdreams::emulator::Bih {
-            bi_size: 40,
-            width: width as i32,
-            height: height as i32,
-            planes: 1,
-            bit_count: 24,
-            compression: fcc_handler_u32.to_le_bytes(),
-            size_image: u32::try_from(frame.len()).unwrap_or(u32::MAX),
-            ..univdreams::emulator::Bih::default()
-        };
+        let mut frame_bih = univdreams::emulator::Bih::default();
+        frame_bih.bi_size = 40;
+        frame_bih.width = width as i32;
+        frame_bih.height = height as i32;
+        frame_bih.planes = 1;
+        frame_bih.bit_count = 24;
+        frame_bih.compression = fcc_handler_u32.to_le_bytes();
+        frame_bih.size_image = u32::try_from(frame.len()).unwrap_or(u32::MAX);
         let (rc, decoded) = sandbox
             .ic_decompress(hic, 0, &frame_bih, frame, &out_bih, out_capacity)
             .with_context(|| format!("ICDecompress (frame {}/{})", i + 1, frames.len()))?;
@@ -2993,16 +2981,14 @@ fn encode_cmd(
     let fcc_type = u32::from_le_bytes(*b"VIDC");
     let fcc_handler_u32 = fourcc_to_u32(&fcc);
 
-    let in_bih = univdreams::emulator::Bih {
-        bi_size: 40,
-        width: width as i32,
-        height: height as i32,
-        planes: 1,
-        bit_count: input_format.bi_bit_count(),
-        compression: input_format.bi_compression(),
-        size_image: input_format.frame_bytes(width, height),
-        ..univdreams::emulator::Bih::default()
-    };
+    let mut in_bih = univdreams::emulator::Bih::default();
+    in_bih.bi_size = 40;
+    in_bih.width = width as i32;
+    in_bih.height = height as i32;
+    in_bih.planes = 1;
+    in_bih.bit_count = input_format.bi_bit_count();
+    in_bih.compression = input_format.bi_compression();
+    in_bih.size_image = input_format.frame_bytes(width, height);
 
     let hic = sandbox
         .ic_open(fcc_type, fcc_handler_u32, ICMODE_COMPRESS)
@@ -3500,10 +3486,8 @@ fn monitor_msi_install(
         n_real_bytes: &mut n_real_bytes,
         log: &mut debug_log,
     };
-    let options = msiexec::InstallOptions {
-        properties,
-        ..Default::default()
-    };
+    let mut options = msiexec::InstallOptions::default();
+    options.properties = properties;
     let result = msiexec::process_msi(bytes, &options, &mut sink);
     let outcome_label = match &result {
         Ok(_) => format!(

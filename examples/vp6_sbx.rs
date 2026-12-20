@@ -214,15 +214,16 @@ fn pix_bih(pix: &str, w: u32, h: u32) -> (Bih, u32) {
         _ => panic!("pix"),
     };
     (
-        Bih {
-            bi_size: 40,
-            width: w as i32,
-            height: h as i32,
-            planes: 1,
-            bit_count: bits,
-            compression: comp,
-            size_image: size,
-            ..Bih::default()
+        {
+            let mut bih = Bih::default();
+            bih.bi_size = 40;
+            bih.width = w as i32;
+            bih.height = h as i32;
+            bih.planes = 1;
+            bih.bit_count = bits;
+            bih.compression = comp;
+            bih.size_image = size;
+            bih
         },
         size,
     )
@@ -341,16 +342,14 @@ fn main() {
     probe(&sb, "after-open", &a.probes);
 
     let (iw, ih) = a.in_dims.unwrap_or((a.width, a.height));
-    let in_bih = Bih {
-        bi_size: 40,
-        width: iw as i32,
-        height: ih as i32,
-        planes: 1,
-        bit_count: 24,
-        compression: fccb,
-        size_image: 0,
-        ..Bih::default()
-    };
+    let mut in_bih = Bih::default();
+    in_bih.bi_size = 40;
+    in_bih.width = iw as i32;
+    in_bih.height = ih as i32;
+    in_bih.planes = 1;
+    in_bih.bit_count = 24;
+    in_bih.compression = fccb;
+    in_bih.size_image = 0;
     let (out_bih, out_cap) = pix_bih(&a.pix, a.width, a.height);
     let q = sb
         .ic_decompress_query(hic, &in_bih, Some(&out_bih))

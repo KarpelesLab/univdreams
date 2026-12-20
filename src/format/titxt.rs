@@ -15,6 +15,7 @@ use super::text_records::{Case, hex_digits, hex_val, split_eol};
 
 /// One line of a TI-TXT file.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Line {
     /// `@ADDR`: data continues at `addr`, written with `digits` hex
     /// digits.
@@ -77,6 +78,7 @@ impl Line {
 
 /// A parsed TI-TXT file.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TiTxtFile {
     /// Bytes before the first `@` line.
     pub prefix: Vec<u8>,

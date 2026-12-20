@@ -8,6 +8,7 @@ pub const SBL_MAGIC: [u32; 2] = [0x844B_DCD1, 0x73D7_1034];
 
 /// A parsed MBN header.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Mbn {
     /// Every header word, as written.
     pub words: Vec<u32>,

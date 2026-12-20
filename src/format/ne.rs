@@ -71,6 +71,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// header (i.e. to `e_lfanew`) **except** [`Self::nonres_name_off`],
 /// which is an absolute file offset.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NeHeader {
     /// Linker version / revision (`ne_ver`, `ne_rev`).
     pub linker_ver: u8,
@@ -187,6 +188,7 @@ impl NeHeader {
 
 /// One 8-byte segment-table entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NeSegment {
     /// File offset in alignment units (multiply by [`NeHeader::alignment`]).
     /// 0 means the segment has no file data.
@@ -239,6 +241,7 @@ impl NeSegment {
 /// A length-prefixed name with an associated ordinal, as found in the
 /// resident and non-resident name tables.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NeName {
     pub name: String,
     pub ordinal: u16,
@@ -246,6 +249,7 @@ pub struct NeName {
 
 /// One decoded entry-table slot (an exported entry point).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NeEntry {
     /// 1-based ordinal of this entry.
     pub ordinal: u16,
@@ -271,6 +275,7 @@ pub enum ResId {
 
 /// One entry in the NE resource table, with a slice into the file.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct NeResource {
     pub type_id: ResId,
     pub name_id: ResId,
@@ -284,6 +289,7 @@ pub struct NeResource {
 /// authoritative source for [`Self::write_to_vec`]; the decoded views
 /// are for presentation.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct NeFile {
     /// Verbatim file bytes.
     pub raw: Vec<u8>,

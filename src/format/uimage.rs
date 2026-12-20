@@ -13,6 +13,7 @@ pub const HEADER_LEN: usize = 64;
 
 /// The parsed header and the payload's place.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UImage {
     /// Header CRC-32 as written (computed with this field zeroed).
     pub hcrc: u32,

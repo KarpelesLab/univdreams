@@ -200,6 +200,7 @@ fn parse_sym32(chunk: &[u8], be: bool) -> (u32, u8, u16, u64, u64) {
 
 /// What an ARM mapping symbol says about the bytes from its address on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ArmMapping {
     /// `$a`: ARM instructions.
     Arm,

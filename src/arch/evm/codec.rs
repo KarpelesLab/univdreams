@@ -10,6 +10,7 @@ use crate::arch::codec::{ArchCodec, ArchError, EncodeHints};
 
 /// Stateless EVM codec.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct EvmCodec;
 
 impl ArchCodec for EvmCodec {

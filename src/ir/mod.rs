@@ -88,6 +88,7 @@ pub enum Terminator {
 /// `addr`, and every instruction except the last falls through to its
 /// successor.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct BasicBlock<I> {
     pub addr: VAddr,
     pub insns: Vec<I>,
@@ -114,6 +115,7 @@ impl<I: ArchInsn> BasicBlock<I> {
 /// `blocks[0]` is by convention the entry block, since blocks are stored
 /// in address order and a function starts at its lowest address.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Function<I> {
     pub addr: VAddr,
     pub name: String,

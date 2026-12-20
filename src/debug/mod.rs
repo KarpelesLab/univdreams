@@ -13,7 +13,7 @@
 
 mod dwarf;
 
-pub use dwarf::{DebugError, DebugFunction};
+pub use dwarf::{DebugError, DebugFunction, DwarfError};
 
 use std::collections::HashMap;
 

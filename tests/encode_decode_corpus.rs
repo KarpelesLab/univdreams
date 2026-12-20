@@ -237,43 +237,46 @@ fn candidate_input_formats() -> Vec<(&'static str, Bih, Vec<u8>)> {
     vec![
         (
             "RGB24",
-            Bih {
-                bi_size: 40,
-                width: WIDTH as i32,
-                height: HEIGHT as i32,
-                planes: 1,
-                bit_count: 24,
-                compression: [0; 4],
-                size_image: RGB24_SIZE,
-                ..Bih::default()
+            {
+                let mut bih = Bih::default();
+                bih.bi_size = 40;
+                bih.width = WIDTH as i32;
+                bih.height = HEIGHT as i32;
+                bih.planes = 1;
+                bih.bit_count = 24;
+                bih.compression = [0; 4];
+                bih.size_image = RGB24_SIZE;
+                bih
             },
             make_input_rgb24(),
         ),
         (
             "RGB32",
-            Bih {
-                bi_size: 40,
-                width: WIDTH as i32,
-                height: HEIGHT as i32,
-                planes: 1,
-                bit_count: 32,
-                compression: [0; 4],
-                size_image: WIDTH * HEIGHT * 4,
-                ..Bih::default()
+            {
+                let mut bih = Bih::default();
+                bih.bi_size = 40;
+                bih.width = WIDTH as i32;
+                bih.height = HEIGHT as i32;
+                bih.planes = 1;
+                bih.bit_count = 32;
+                bih.compression = [0; 4];
+                bih.size_image = WIDTH * HEIGHT * 4;
+                bih
             },
             rgb32_payload,
         ),
         (
             "YUY2",
-            Bih {
-                bi_size: 40,
-                width: WIDTH as i32,
-                height: HEIGHT as i32,
-                planes: 1,
-                bit_count: 16,
-                compression: *b"YUY2",
-                size_image: WIDTH * HEIGHT * 2,
-                ..Bih::default()
+            {
+                let mut bih = Bih::default();
+                bih.bi_size = 40;
+                bih.width = WIDTH as i32;
+                bih.height = HEIGHT as i32;
+                bih.planes = 1;
+                bih.bit_count = 16;
+                bih.compression = *b"YUY2";
+                bih.size_image = WIDTH * HEIGHT * 2;
+                bih
             },
             vec![0x80; (WIDTH * HEIGHT * 2) as usize],
         ),
@@ -522,10 +525,8 @@ fn run_one(entry: &Entry) -> Outcome {
     out.decompress_open_ok = true;
 
     // BIH for the encoded input — use the codec's chosen format.
-    let dec_in_bih = Bih {
-        size_image: encoded.len() as u32,
-        ..out_bih.clone()
-    };
+    let mut dec_in_bih = Bih::default();
+    dec_in_bih.size_image = encoded.len() as u32;
     let dec_out_bih = in_bih.clone();
     let _ = sb.ic_decompress_query(dec_hic, &dec_in_bih, Some(&dec_out_bih));
     let _ = sb.ic_decompress_begin(dec_hic, &dec_in_bih, &dec_out_bih);

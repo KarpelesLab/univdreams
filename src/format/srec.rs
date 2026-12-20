@@ -43,6 +43,7 @@ pub fn checksum(count: u8, addr: u64, width: usize, data: &[u8]) -> u8 {
 
 /// One `S` record.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Record {
     /// The digit after `S`.
     pub rtype: u8,
@@ -79,6 +80,7 @@ impl Record {
 
 /// A parsed S-record file.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SrecFile {
     /// Bytes before the first record.
     pub prefix: Vec<u8>,

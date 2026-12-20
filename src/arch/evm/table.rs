@@ -9,6 +9,7 @@
 
 /// Static description of one opcode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OpInfo {
     /// Canonical upper-case mnemonic (`"PUSH2"`, `"KECCAK256"`).
     /// Empty for undefined opcodes.

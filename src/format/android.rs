@@ -15,7 +15,8 @@ pub const MAGIC: [u8; 8] = *b"ANDROID!";
 pub const HEADER_LEN: usize = 1632;
 
 /// The parsed header.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct BootImage {
     pub kernel_size: u32,
     pub kernel_addr: u32,

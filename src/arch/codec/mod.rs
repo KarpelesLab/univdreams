@@ -87,6 +87,7 @@ pub enum ArchError {
 /// Kept as a plain struct rather than per-method args so the trait
 /// can grow new hints without breaking every impl.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct EncodeHints {
     /// Force a wide-form encoding. On x86 this means "use rel32
     /// even when rel8 would fit"; on BPF this is ignored (slot
@@ -127,6 +128,7 @@ impl EncodeHints {
 /// MSVC encoder needs; arches that don't model jump-table dispatch
 /// return `Unsupported`.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct SwitchSpec<'a> {
     /// Register name (e.g. `"ecx"`) holding the case selector.
     pub selector: &'a str,

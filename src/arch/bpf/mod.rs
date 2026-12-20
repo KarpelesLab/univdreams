@@ -128,6 +128,7 @@ pub enum InsnKind {
 
 /// One decoded BPF slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DecodedInsn {
     pub addr: VAddr,
     pub bytes: [u8; INSN_SIZE],

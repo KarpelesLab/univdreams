@@ -2,7 +2,7 @@
 //!
 //! The specifications (`sleigh-specs/`, Apache-2.0, from Ghidra) are
 //! embedded when the `sleigh` feature is on, and compiled on first use
-//! by the vendored engine in [`crate::sleigh`]. Every language their
+//! by the vendored SLEIGH engine (from icicle-emu). Every language their
 //! `.ldefs` files declare is available by its Ghidra id, such as
 //! `ARM:LE:32:v8` or `Hexagon:LE:32:default`.
 
@@ -340,6 +340,7 @@ impl Language {
 
 /// Where an instruction sends execution, from its p-code.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Flow {
     /// The constant address a `CALL` goes to.
     pub call: Option<u64>,

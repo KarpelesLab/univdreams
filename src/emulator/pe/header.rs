@@ -12,6 +12,7 @@ use super::PeError;
 /// care about. PE/COFF spec §"COFF File Header (Object and
 /// Image)".
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct FileHeader {
     pub machine: u16,
     pub number_of_sections: u16,
@@ -23,6 +24,7 @@ pub struct FileHeader {
 /// spec §"Optional Header Standard Fields (Image Only)" +
 /// §"Optional Header Windows-Specific Fields".
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct OptionalHeader {
     pub magic: u16,
     pub address_of_entry_point: u32,
@@ -37,6 +39,7 @@ pub struct OptionalHeader {
 
 /// `IMAGE_DATA_DIRECTORY` — RVA + size pair.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct DataDirectory {
     pub virtual_address: u32,
     pub size: u32,
@@ -45,6 +48,7 @@ pub struct DataDirectory {
 /// `IMAGE_SECTION_HEADER`. PE/COFF spec §"Section Table (Section
 /// Headers)".
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SectionHeader {
     pub name: String,
     pub virtual_size: u32,
@@ -58,6 +62,7 @@ pub struct SectionHeader {
 /// downstream loader steps can consult any field without
 /// re-parsing.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Parsed {
     pub file: FileHeader,
     pub optional: OptionalHeader,

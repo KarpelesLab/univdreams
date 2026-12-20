@@ -53,6 +53,7 @@ pub enum ValueExpr {
 
 /// Read-only context for rendering [`ValueExpr`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ExprRenderCtx<'a> {
     /// Stack-slot displacement → human name. Typical use:
     /// `mov [rbp-4], edi` lets the caller infer that slot `-4` holds
@@ -104,6 +105,7 @@ fn render_term(e: &ValueExpr, ctx: &ExprRenderCtx<'_>) -> String {
 /// Lifted value-block: the expression sitting in EAX/RAX after the
 /// block plus the bytes the lift consumed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LiftedValueBlock {
     pub expr: ValueExpr,
     pub insns_consumed: usize,

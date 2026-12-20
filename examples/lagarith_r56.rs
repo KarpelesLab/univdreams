@@ -71,29 +71,31 @@ impl Fmt {
         self.stride(w) * h
     }
     fn bih(self, w: u32, h: u32, size_image: u32) -> Bih {
-        Bih {
-            bi_size: 40,
-            width: w as i32,
-            height: h as i32,
-            planes: 1,
-            bit_count: (self.bpp() * 8) as u16,
-            compression: [0; 4],
-            size_image,
-            ..Bih::default()
+        {
+            let mut bih = Bih::default();
+            bih.bi_size = 40;
+            bih.width = w as i32;
+            bih.height = h as i32;
+            bih.planes = 1;
+            bih.bit_count = (self.bpp() * 8) as u16;
+            bih.compression = [0; 4];
+            bih.size_image = size_image;
+            bih
         }
     }
 }
 
 fn lags_bih(fmt: Fmt, w: u32, h: u32, len: usize) -> Bih {
-    Bih {
-        bi_size: 40,
-        width: w as i32,
-        height: h as i32,
-        planes: 1,
-        bit_count: (fmt.bpp() * 8) as u16,
-        compression: *b"LAGS",
-        size_image: len as u32,
-        ..Bih::default()
+    {
+        let mut bih = Bih::default();
+        bih.bi_size = 40;
+        bih.width = w as i32;
+        bih.height = h as i32;
+        bih.planes = 1;
+        bih.bit_count = (fmt.bpp() * 8) as u16;
+        bih.compression = *b"LAGS";
+        bih.size_image = len as u32;
+        bih
     }
 }
 

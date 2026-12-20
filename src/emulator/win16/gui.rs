@@ -17,6 +17,7 @@ use serde::Serialize;
 
 /// A registered window class (`RegisterClass`).
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct WndClass {
     pub name: String,
     /// Window procedure as a far `selector:offset` pair.
@@ -27,6 +28,7 @@ pub struct WndClass {
 
 /// A live window (top-level, child, or dialog control).
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct Window {
     pub hwnd: u16,
     pub class: String,
@@ -44,6 +46,7 @@ pub struct Window {
 
 /// A control inside a dialog template (parsed from the resource).
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct DialogControl {
     pub id: u16,
     pub class: String,
@@ -92,6 +95,7 @@ pub enum GuiEvent {
 
 /// The whole headless GUI state for a task.
 #[derive(Debug, Default, Clone, Serialize)]
+#[non_exhaustive]
 pub struct GuiState {
     pub classes: BTreeMap<String, WndClass>,
     pub windows: BTreeMap<u16, Window>,

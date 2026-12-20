@@ -21,6 +21,7 @@ fn u16_at(b: &[u8], o: usize) -> Option<u16> {
 
 /// One ROM image.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Image<'a> {
     /// Offset in the ROM.
     pub at: usize,
@@ -32,6 +33,7 @@ pub struct Image<'a> {
 
 /// An EFI image's header fields and where its PE image lies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EfiHeader {
     pub subsystem: u16,
     pub machine: u16,

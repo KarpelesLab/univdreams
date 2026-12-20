@@ -90,6 +90,7 @@ pub fn is_function_terminator(insn: &Instruction) -> bool {
 /// function: how many trailing instructions matched, and the literal
 /// integer value the function returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LiftedReturn {
     pub insns_consumed: usize,
     pub value: u64,
@@ -156,6 +157,7 @@ pub fn try_lift_return_pattern(insns: &[DecodedInsn]) -> Option<LiftedReturn> {
 
 /// One recognised SysV-x64 prologue at the entry of a function.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LiftedPrologue {
     /// Number of leading instructions matched.
     pub insns_consumed: usize,
@@ -312,6 +314,7 @@ pub fn try_lift_prologue_pattern(insns: &[DecodedInsn]) -> Option<LiftedPrologue
 /// One recognised SysV-x64 epilogue at the tail of a function or
 /// shared between branches.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LiftedEpilogue {
     /// Number of trailing instructions matched.
     pub insns_consumed: usize,
@@ -497,6 +500,7 @@ pub fn try_lift_return_via_jmp(insns: &[DecodedInsn], epilogue_addr: u64) -> Opt
 /// One recognised `cmp/test + jcc` pair at the tail of a basic block,
 /// suitable for lifting into a structured `if/else` directive.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LiftedIfBranchHead {
     /// Number of trailing instructions matched. Always 2 in v0
     /// (one comparison + one conditional jump).
@@ -1340,6 +1344,7 @@ impl Bitness {
 /// byte-identical copy regardless of any encoding choices iced would
 /// pick if asked to encode the structured form.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DecodedInsn {
     pub iced: Instruction,
     pub original_bytes: Vec<u8>,

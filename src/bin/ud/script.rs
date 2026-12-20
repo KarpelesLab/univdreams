@@ -229,15 +229,16 @@ fn stage_bytes(sb: &mut Sandbox, addr: u32, bytes: &[u8]) -> Result<(), String> 
 
 /// A 24-bit `BITMAPINFOHEADER` for a codec frame of `size_image` bytes.
 fn frame_bih(width: u32, height: u32, compression: [u8; 4], size_image: u32) -> Bih {
-    Bih {
-        bi_size: 40,
-        width: width as i32,
-        height: height as i32,
-        planes: 1,
-        bit_count: 24,
-        compression,
-        size_image,
-        ..Bih::default()
+    {
+        let mut bih = Bih::default();
+        bih.bi_size = 40;
+        bih.width = width as i32;
+        bih.height = height as i32;
+        bih.planes = 1;
+        bih.bit_count = 24;
+        bih.compression = compression;
+        bih.size_image = size_image;
+        bih
     }
 }
 

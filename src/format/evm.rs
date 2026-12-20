@@ -27,6 +27,7 @@ pub const DELEGATION_PREFIX: [u8; 3] = [0xef, 0x01, 0x00];
 
 /// A recognised compiler metadata trailer.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Metadata {
     /// Offset of the first CBOR byte. The trailer runs from here to
     /// `end`, including the 2-byte length suffix.
@@ -289,6 +290,7 @@ pub fn delegation_target(code: &[u8]) -> Option<[u8; 20]> {
 
 /// An EIP-1167 minimal proxy (clone).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MinimalProxy {
     /// The implementation every call is delegated to, left-padded to
     /// 20 bytes (vanity addresses with leading zero bytes are pushed
@@ -341,6 +343,7 @@ pub fn minimal_proxy(code: &[u8]) -> Option<MinimalProxy> {
 /// with `INVALID`), holding initcode a factory deploys copies of with
 /// `create_from_blueprint` (Vyper's `0xFE71` preamble).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Blueprint {
     /// Preamble length: `0xFE 0x71`, the version byte, and the data
     /// length that follows when the version byte says so.

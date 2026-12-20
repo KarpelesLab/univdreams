@@ -39,6 +39,7 @@ pub mod sdk4;
 
 /// LZMA properties as the 5-byte header gives them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Props {
     /// Literal context bits (0..=8).
     pub lc: u8,

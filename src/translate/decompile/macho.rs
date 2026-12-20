@@ -54,6 +54,7 @@ fn decompile_macho_keeping(macho: &MachoFile, file: &[u8], keep: Option<&HashSet
 
 /// A Mach-O decompilation checked to compile back to the input's bytes.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct VerifiedMacho {
     pub ast: UdFile,
     /// Functions kept as bytes because their source didn't compile

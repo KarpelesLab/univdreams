@@ -120,6 +120,7 @@ impl Reg8 {
 ///
 /// Reference: Intel SDM Vol. 1 §3.4.3 (EFLAGS register).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Flags {
     /// Carry flag (CF, bit 0).
     pub cf: bool,
@@ -249,6 +250,7 @@ fn parity8(b: u8) -> bool {
 /// `gp64`/`rip` fields back the amd64 long-mode path (kept separate so the
 /// 32-bit interpreter is untouched).
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct Regs {
     pub gp: [u32; 8], // indexed by Reg32
     pub eip: u32,

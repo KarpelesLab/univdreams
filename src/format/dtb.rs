@@ -20,6 +20,7 @@ const END: u32 = 9;
 
 /// The header words, as written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Header {
     pub totalsize: u32,
     pub off_dt_struct: u32,
@@ -71,6 +72,7 @@ impl Header {
 
 /// A structure-block token.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Token {
     /// `FDT_BEGIN_NODE` and the node's name.
     BeginNode {
@@ -94,6 +96,7 @@ pub enum Token {
 
 /// A parsed flattened device tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Fdt {
     pub header: Header,
     /// Memory reservations, without the terminating `(0, 0)`.

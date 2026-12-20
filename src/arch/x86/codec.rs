@@ -19,6 +19,7 @@ use crate::arch::x86::{
 
 /// One codec per bitness. Cheap to construct, no state.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct X86Codec(pub Bitness);
 
 impl X86Codec {
@@ -26,6 +27,12 @@ impl X86Codec {
     pub const BITS64: Self = Self(Bitness::Bits64);
     /// 32-bit codec singleton.
     pub const BITS32: Self = Self(Bitness::Bits32);
+
+    /// The codec for `bits`.
+    #[must_use]
+    pub const fn new(bits: Bitness) -> Self {
+        Self(bits)
+    }
 
     /// `target` as a branch from `source_ip` reaches it. Below 64
     /// bits, addresses wrap at 2^32: a `call` near the bottom of the

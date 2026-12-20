@@ -22,17 +22,33 @@ use gimli::{
 #[non_exhaustive]
 pub enum DebugError {
     #[error("DWARF parser rejected the input: {0}")]
-    Gimli(#[source] gimli::Error),
+    Dwarf(#[source] DwarfError),
 }
 
-impl From<gimli::Error> for DebugError {
-    fn from(e: gimli::Error) -> Self {
-        Self::Gimli(e)
+/// An error from the DWARF / unwind-table parser.
+///
+/// Opaque, so the parser this crate uses is not part of its API: only
+/// its message (`Display`) is.
+#[derive(Debug)]
+pub struct DwarfError(gimli::Error);
+
+impl DwarfError {
+    pub(crate) fn new(e: gimli::Error) -> Self {
+        Self(e)
     }
 }
 
+impl std::fmt::Display for DwarfError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for DwarfError {}
+
 /// One function's DWARF-recovered signature.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DebugFunction {
     pub addr: u64,
     pub name: String,
@@ -43,6 +59,10 @@ pub struct DebugFunction {
 /// Walk every `DW_TAG_subprogram` in `.debug_info` and produce a
 /// [`DebugFunction`] for each one with a known address.
 pub fn read_subprograms(elf: &Elf64File) -> Result<Vec<DebugFunction>, DebugError> {
+    read_subprograms_inner(elf).map_err(|e| DebugError::Dwarf(DwarfError::new(e)))
+}
+
+fn read_subprograms_inner(elf: &Elf64File) -> gimli::Result<Vec<DebugFunction>> {
     let Some(dwarf) = load_dwarf(elf) else {
         return Ok(Vec::new());
     };
@@ -63,7 +83,7 @@ fn walk_for_subprograms<R>(
     unit: &gimli::Unit<R>,
     node: gimli::EntriesTreeNode<R>,
     out: &mut Vec<DebugFunction>,
-) -> Result<(), DebugError>
+) -> gimli::Result<()>
 where
     R: Reader<Offset = usize>,
 {
@@ -98,7 +118,7 @@ fn read_subprogram<R>(
     dwarf: &gimli::Dwarf<R>,
     unit: &gimli::Unit<R>,
     offset: UnitOffset,
-) -> Result<Option<DebugFunction>, DebugError>
+) -> gimli::Result<Option<DebugFunction>>
 where
     R: Reader<Offset = usize>,
 {
@@ -165,7 +185,7 @@ fn read_name<R>(
     dwarf: &gimli::Dwarf<R>,
     unit: &gimli::Unit<R>,
     entry: &DebuggingInformationEntry<R>,
-) -> Result<Option<String>, DebugError>
+) -> gimli::Result<Option<String>>
 where
     R: Reader<Offset = usize>,
 {
@@ -179,7 +199,7 @@ fn attr_string<R>(
     dwarf: &gimli::Dwarf<R>,
     unit: &gimli::Unit<R>,
     value: AttributeValue<R>,
-) -> Result<Option<String>, DebugError>
+) -> gimli::Result<Option<String>>
 where
     R: Reader<Offset = usize>,
 {
@@ -188,7 +208,7 @@ where
     Ok(std::str::from_utf8(&bytes).ok().map(str::to_owned))
 }
 
-fn resolve_type_at<R>(unit: &gimli::Unit<R>, off: UnitOffset) -> Result<Type, DebugError>
+fn resolve_type_at<R>(unit: &gimli::Unit<R>, off: UnitOffset) -> gimli::Result<Type>
 where
     R: Reader<Offset = usize>,
 {
@@ -201,7 +221,7 @@ fn resolve_type_inner<R>(
     off: UnitOffset,
     depth: u32,
     cache: &mut HashMap<UnitOffset, Type>,
-) -> Result<Type, DebugError>
+) -> gimli::Result<Type>
 where
     R: Reader<Offset = usize>,
 {

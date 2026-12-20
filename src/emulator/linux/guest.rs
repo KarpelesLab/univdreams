@@ -10,7 +10,9 @@ use crate::emulator::emulator::Cpu;
 use crate::emulator::emulator::aarch64::Aarch64Cpu;
 
 /// What the Linux engine needs from any guest CPU.
-pub trait GuestCpu {
+///
+/// Sealed: only this crate implements it.
+pub trait GuestCpu: crate::sealed::Sealed {
     /// Read general register `i` in the arch's native numbering.
     fn reg(&self, i: usize) -> u64;
     /// Write general register `i`.
@@ -27,6 +29,7 @@ pub trait GuestCpu {
 
 /// The x86 interpreter exposes its 64-bit register file in long mode and
 /// its 32-bit file otherwise (canonical i386 / amd64 register indices).
+impl crate::sealed::Sealed for Cpu {}
 impl GuestCpu for Cpu {
     fn reg(&self, i: usize) -> u64 {
         if self.is_long64() {
@@ -63,6 +66,7 @@ impl GuestCpu for Cpu {
 
 /// The aarch64 CPU: registers are simply `x0..x30`; index 31 maps to the
 /// stack pointer (no canonical syscall arg uses it, but the engine may).
+impl crate::sealed::Sealed for Aarch64Cpu {}
 impl GuestCpu for Aarch64Cpu {
     fn reg(&self, i: usize) -> u64 {
         if i >= 31 { self.sp } else { self.x[i] }

@@ -104,19 +104,21 @@ fn bih_from_bytes(d: &[u8]) -> Bih {
     let u32at = |o: usize| u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
     let u16at = |o: usize| u16::from_le_bytes([d[o], d[o + 1]]);
     let bi_size = u32at(0);
-    Bih {
-        bi_size,
-        width: u32at(4) as i32,
-        height: u32at(8) as i32,
-        planes: u16at(12),
-        bit_count: u16at(14),
-        compression: [d[16], d[17], d[18], d[19]],
-        size_image: u32at(20),
-        x_pels_per_meter: u32at(24) as i32,
-        y_pels_per_meter: u32at(28) as i32,
-        clr_used: u32at(32),
-        clr_important: u32at(36),
-        tail: d[40..(bi_size as usize).min(d.len())].to_vec(),
+    {
+        let mut bih = Bih::default();
+        bih.bi_size = bi_size;
+        bih.width = u32at(4) as i32;
+        bih.height = u32at(8) as i32;
+        bih.planes = u16at(12);
+        bih.bit_count = u16at(14);
+        bih.compression = [d[16], d[17], d[18], d[19]];
+        bih.size_image = u32at(20);
+        bih.x_pels_per_meter = u32at(24) as i32;
+        bih.y_pels_per_meter = u32at(28) as i32;
+        bih.clr_used = u32at(32);
+        bih.clr_important = u32at(36);
+        bih.tail = d[40..(bi_size as usize).min(d.len())].to_vec();
+        bih
     }
 }
 
@@ -224,16 +226,14 @@ fn main() {
                 "input too short: {} < {need}",
                 pixels.len()
             );
-            let in_bih = Bih {
-                bi_size: 40,
-                width: width as i32,
-                height: height as i32,
-                planes: 1,
-                bit_count: bits,
-                compression: comp,
-                size_image: (width * height * bpp),
-                ..Bih::default()
-            };
+            let mut in_bih = Bih::default();
+            in_bih.bi_size = 40;
+            in_bih.width = width as i32;
+            in_bih.height = height as i32;
+            in_bih.planes = 1;
+            in_bih.bit_count = bits;
+            in_bih.compression = comp;
+            in_bih.size_image = width * height * bpp;
             let (mut sb, hic) = boot(&c, ICMODE_COMPRESS);
             let (_, out_bih) = sb.ic_compress_get_format(hic, &in_bih).expect("GetFormat");
             eprintln!(
@@ -319,16 +319,14 @@ fn main() {
             in_bih.size_image = frame.len() as u32;
             let w = in_bih.width as u32;
             let h = in_bih.height as u32;
-            let out_bih = Bih {
-                bi_size: 40,
-                width: w as i32,
-                height: h as i32,
-                planes: 1,
-                bit_count: bits,
-                compression: comp,
-                size_image: w * h * bpp,
-                ..Bih::default()
-            };
+            let mut out_bih = Bih::default();
+            out_bih.bi_size = 40;
+            out_bih.width = w as i32;
+            out_bih.height = h as i32;
+            out_bih.planes = 1;
+            out_bih.bit_count = bits;
+            out_bih.compression = comp;
+            out_bih.size_image = w * h * bpp;
             let (mut sb, hic) = boot(&c, ICMODE_DECOMPRESS);
             let q = sb
                 .ic_decompress_query(hic, &in_bih, Some(&out_bih))

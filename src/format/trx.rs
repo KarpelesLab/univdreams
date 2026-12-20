@@ -10,6 +10,7 @@ pub const MAGIC: [u8; 4] = *b"HDR0";
 
 /// A parsed header.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Trx {
     /// Image length, header included, as written.
     pub len: u32,

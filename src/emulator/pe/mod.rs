@@ -133,6 +133,7 @@ impl From<Trap> for PeError {
 
 /// A loaded PE image.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Image {
     /// Path/identifier used during loading. May be empty.
     pub name: String,
@@ -164,6 +165,7 @@ impl Image {
 
 /// PE loader options.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct LoadOptions {
     /// Strict (default) vs fail-soft import resolution. Fail-
     /// soft installs a trap thunk for every unknown import so

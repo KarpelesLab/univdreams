@@ -44,16 +44,15 @@ fn ucs2(s: &str) -> Vec<u8> {
 }
 
 fn file(name: u8, file_type: u8, attributes: u8, data: &[u8]) -> Vec<u8> {
-    let mut h = FileHeader {
-        name: [name; 16],
-        header_checksum: 0,
-        file_checksum: 0,
-        file_type,
-        attributes,
-        size: 24 + u32::try_from(data.len()).unwrap(),
-        state: 0xF8,
-        extended_size: None,
-    };
+    let mut h = FileHeader::default();
+    h.name = [name; 16];
+    h.header_checksum = 0;
+    h.file_checksum = 0;
+    h.file_type = file_type;
+    h.attributes = attributes;
+    h.size = 24 + u32::try_from(data.len()).unwrap();
+    h.state = 0xF8;
+    h.extended_size = None;
     h.header_checksum = h.computed_header_checksum();
     h.file_checksum = h.computed_file_checksum(data);
     let mut out = h.write_to_vec();
@@ -63,19 +62,18 @@ fn file(name: u8, file_type: u8, attributes: u8, data: &[u8]) -> Vec<u8> {
 
 /// A volume of `length` bytes holding `files`, 8-byte aligned.
 fn volume(files: &[Vec<u8>], length: u64) -> Vec<u8> {
-    let mut h = FvHeader {
-        zero_vector: [0; 16],
-        fs_guid: uefi::FFS2,
-        length,
-        attributes: 0x0004_FEFF,
-        header_length: 0x48,
-        checksum: 0,
-        ext_header_offset: 0,
-        reserved: 0,
-        revision: 2,
-        block_map: vec![(u32::try_from(length / 0x1000).unwrap(), 0x1000)],
-        extra: Vec::new(),
-    };
+    let mut h = FvHeader::default();
+    h.zero_vector = [0; 16];
+    h.fs_guid = uefi::FFS2;
+    h.length = length;
+    h.attributes = 0x0004_FEFF;
+    h.header_length = 0x48;
+    h.checksum = 0;
+    h.ext_header_offset = 0;
+    h.reserved = 0;
+    h.revision = 2;
+    h.block_map = vec![(u32::try_from(length / 0x1000).unwrap(), 0x1000)];
+    h.extra = Vec::new();
     h.checksum = h.computed_checksum();
     let mut out = h.write_to_vec();
     for f in files {
@@ -275,10 +273,8 @@ fn compressed_sections_are_remade() {
 fn aptio4_lzma_sections_are_remade() {
     use univdreams::format::lzma;
     let inner = compressible();
-    let props = lzma::Props {
-        dict_size: 1 << 23,
-        ..lzma::Props::default()
-    };
+    let mut props = lzma::Props::default();
+    props.dict_size = 1 << 23;
     let stream = lzma::sdk4::encode_alone(&inner, &props, true).unwrap();
     assert_ne!(stream, lzma::encode_alone(&inner, &props));
     let mut body = u32::try_from(inner.len()).unwrap().to_le_bytes().to_vec();

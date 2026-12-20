@@ -66,6 +66,7 @@ pub const SECTION_DATA_COUNT: u8 = 12;
 /// the section id byte plus the size-LEB; `body_range` covers
 /// just the section's payload.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Section {
     pub id: u8,
     pub header_range: Range<usize>,
@@ -76,6 +77,7 @@ pub struct Section {
 /// `sections` list records where each section starts and ends
 /// so callers can read or rewrite them without re-parsing.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct WasmFile {
     pub bytes: Vec<u8>,
     pub version: u32,

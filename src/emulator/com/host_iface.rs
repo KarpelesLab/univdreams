@@ -1649,6 +1649,7 @@ fn alloc_set_properties(
 /// allocator the codec called us through.  Round 33 logs every call
 /// so the decoder path can introspect what `mpg4ds32` asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AllocatorPropertiesCapture {
     /// Guest VA of the host allocator the codec called us through.
     pub this: u32,

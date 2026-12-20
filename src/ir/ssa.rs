@@ -95,6 +95,7 @@ pub enum DefSite {
 
 /// All the SSA info a consumer needs about one function.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct SsaInfo {
     /// One entry per def. Index = `DefId.0` as usize.
     pub defs: Vec<DefRecord>,
@@ -109,6 +110,7 @@ pub struct SsaInfo {
 
 /// One def record.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct DefRecord {
     pub var: Var,
     pub site: DefSite,
@@ -157,6 +159,7 @@ impl SsaInfo {
 /// instruction that writes a register.
 #[allow(clippy::struct_field_names)]
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct Liveness {
     pub live_in: Vec<HashSet<Var>>,
     pub live_out: Vec<HashSet<Var>>,

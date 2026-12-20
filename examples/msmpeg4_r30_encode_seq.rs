@@ -99,16 +99,14 @@ fn main() {
         )
         .expect("open");
     assert!(hic != 0);
-    let in_bih = Bih {
-        bi_size: 40,
-        width: w as i32,
-        height: h as i32,
-        planes: 1,
-        bit_count: 24,
-        compression: [0; 4],
-        size_image: w * h * 3,
-        ..Bih::default()
-    };
+    let mut in_bih = Bih::default();
+    in_bih.bi_size = 40;
+    in_bih.width = w as i32;
+    in_bih.height = h as i32;
+    in_bih.planes = 1;
+    in_bih.bit_count = 24;
+    in_bih.compression = [0; 4];
+    in_bih.size_image = w * h * 3;
     let (_, out_bih) = sb.ic_compress_get_format(hic, &in_bih).expect("fmt");
     let qr = sb
         .ic_compress_query(hic, &in_bih, Some(&out_bih))

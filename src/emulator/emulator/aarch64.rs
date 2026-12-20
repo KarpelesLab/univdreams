@@ -17,6 +17,7 @@ const DEFAULT_LIMIT: u64 = 200_000_000;
 
 /// The ARM64 condition flags (PSTATE.NZCV).
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct Nzcv {
     pub n: bool,
     pub z: bool,

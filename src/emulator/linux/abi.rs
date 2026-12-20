@@ -135,6 +135,7 @@ pub enum Sysno {
 /// reports its own. `st_mode`/`st_blksize`/`st_nlink` are written as `u32`,
 /// `st_size`/`st_blocks` as `u64` (the union of all three layouts).
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct StatLayout {
     pub size: usize,
     pub mode_off: usize,
@@ -150,8 +151,10 @@ pub struct StatLayout {
 }
 
 /// The adapter a [`LinuxKernel`](super::LinuxKernel) talks to. Works over
-/// a [`GuestCpu`] so any arch back-end plugs in.
-pub trait LinuxAbi {
+/// a [`GuestCpu`] so each arch back-end plugs in.
+///
+/// Sealed: only this crate implements it.
+pub trait LinuxAbi: crate::sealed::Sealed {
     /// Raw syscall number from the arch's number register.
     fn syscall_nr(&self, cpu: &dyn GuestCpu) -> u64;
     /// The six argument registers, in canonical order.
@@ -170,8 +173,10 @@ pub trait LinuxAbi {
 /// `ebx, ecx, edx, esi, edi, ebp`, return in `eax`. (Canonical x86 reg
 /// indices: eax=0, ecx=1, edx=2, ebx=3, ebp=5, esi=6, edi=7.)
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct I386Abi;
 
+impl crate::sealed::Sealed for I386Abi {}
 impl LinuxAbi for I386Abi {
     fn syscall_nr(&self, cpu: &dyn GuestCpu) -> u64 {
         cpu.reg(0)
@@ -318,6 +323,7 @@ impl LinuxAbi for I386Abi {
 /// Linux/x86-64 ABI table + register layout. Inert until the interpreter
 /// gains 64-bit execution; provided so adding that arch is a small step.
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct Amd64Abi;
 
 impl Amd64Abi {
@@ -450,6 +456,7 @@ impl Amd64Abi {
 /// `rdi, rsi, rdx, r10, r8, r9`, return in `rax`. (Canonical x86-64 reg
 /// indices: rax=0, rcx=1, rdx=2, rbx=3, rsp=4, rbp=5, rsi=6, rdi=7,
 /// r8=8, r9=9, r10=10.)
+impl crate::sealed::Sealed for Amd64Abi {}
 impl LinuxAbi for Amd64Abi {
     fn syscall_nr(&self, cpu: &dyn GuestCpu) -> u64 {
         cpu.reg(0)
@@ -491,6 +498,7 @@ impl LinuxAbi for Amd64Abi {
 /// Linux/aarch64 ABI table (generic Linux syscall numbers). Inert until
 /// an aarch64 executor exists.
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct Aarch64Abi;
 
 #[cfg(test)]
@@ -652,6 +660,7 @@ impl Aarch64Abi {
 
 /// Linux/aarch64 ABI: `svc #0`, number in `x8`, args in `x0..x5`,
 /// return in `x0`. (Canonical aarch64 reg indices are simply `x0..x30`.)
+impl crate::sealed::Sealed for Aarch64Abi {}
 impl LinuxAbi for Aarch64Abi {
     fn syscall_nr(&self, cpu: &dyn GuestCpu) -> u64 {
         cpu.reg(8)

@@ -3,6 +3,7 @@
 /// A complete `.ud` file: a `@module { … }` header followed by zero
 /// or more top-level items.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UdFile {
     pub module: Module,
     pub items: Vec<Item>,
@@ -13,12 +14,14 @@ pub struct UdFile {
 /// `fields` is an ordered list — order is significant for round-trip
 /// (the pretty-printer emits in this order).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Module {
     pub fields: Vec<Field>,
 }
 
 /// One `name: value` entry inside a `@module` or nested block.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Field {
     pub name: String,
     pub value: Value,
@@ -119,6 +122,7 @@ impl PartialEq for Value {
 /// default, the parser supplies the default when an attribute is
 /// missing.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Attribute {
     pub key: String,
     pub value: AttrValue,
@@ -206,6 +210,7 @@ pub enum Item {
 /// table order — entries lower in source-text order render at
 /// `(addr + i * entry_size)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct JumpTableEntry {
     /// Case index — `0`, `1`, … for dense tables; sparse tables
     /// preserve gaps via case numbers that aren't strictly
@@ -222,6 +227,7 @@ pub struct JumpTableEntry {
 /// of an ELF note (`Elf64_Nhdr` + name + desc, each padded to a
 /// 4-byte boundary).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NoteEntry {
     /// Note type (`NT_GNU_PROPERTY_TYPE_0`, `NT_GNU_BUILD_ID`, …).
     pub note_type: u32,
@@ -239,6 +245,7 @@ pub struct NoteEntry {
 /// (e.g. recovered from DWARF). When absent, the function emits as
 /// `fn name() { … }` and behaves as untyped.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FnDecl {
     /// Optional `@addr(0x…)` directive preceding `fn`. Required for
     /// functions whose name doesn't encode the address (i.e. anything
@@ -274,6 +281,7 @@ pub struct FnDecl {
 /// register in the function. Multiple-width accesses (`mov al,
 /// [ebp-1]; mov dword ptr [ebp-4], …`) pick the widest.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LocalDecl {
     pub name: String,
     pub ty: Type,
@@ -289,6 +297,7 @@ pub enum LocalKind {
 
 /// A function signature: parameter list + return type.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Signature {
     pub params: Vec<Param>,
     pub return_type: Type,
@@ -301,6 +310,7 @@ pub struct Signature {
 /// `"A"` / `"X"` / `"Y"`. When `Some`, the parameter renders as
 /// `name: ty @LOC`. When `None`, just `name: ty`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Param {
     pub name: String,
     pub ty: Type,
@@ -347,6 +357,7 @@ pub enum Type {
 /// directives that drop the byte list because the parser can
 /// regenerate identical bytes via the arch's prologue codec.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PrologueParams {
     /// Callee-saved registers pushed before the frame setup, in
     /// push order. Lowercase canonical names (`"ebx"`, `"esi"`,
@@ -375,6 +386,7 @@ pub struct PrologueParams {
 /// Structured breakdown of a function epilogue. Mirrors
 /// [`PrologueParams`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EpilogueParams {
     /// Callee-saved registers popped, in pop order (typically
     /// the reverse of the prologue's push order).
@@ -834,6 +846,118 @@ impl Stmt {
         Self::Asm {
             text: text.into(),
             bytes: Vec::new(),
+        }
+    }
+}
+
+// Constructors for the AST records. The records are `#[non_exhaustive]` so
+// fields can be added without a breaking release: build them with these
+// and set any optional field afterwards (every field stays public).
+
+impl UdFile {
+    /// A file with this `@module` header and these top-level items.
+    #[must_use]
+    pub fn new(module: Module, items: Vec<Item>) -> Self {
+        Self { module, items }
+    }
+}
+
+impl Module {
+    /// A `@module` header with these fields, in order.
+    #[must_use]
+    pub fn new(fields: Vec<Field>) -> Self {
+        Self { fields }
+    }
+}
+
+impl Field {
+    /// A `name: value` entry.
+    #[must_use]
+    pub fn new(name: impl Into<String>, value: Value) -> Self {
+        Self {
+            name: name.into(),
+            value,
+        }
+    }
+}
+
+impl Attribute {
+    /// A `key = value` attribute.
+    #[must_use]
+    pub fn new(key: impl Into<String>, value: AttrValue) -> Self {
+        Self {
+            key: key.into(),
+            value,
+        }
+    }
+}
+
+impl JumpTableEntry {
+    /// Case `case` dispatching to `target`.
+    #[must_use]
+    pub fn new(case: u64, target: u64) -> Self {
+        Self { case, target }
+    }
+}
+
+impl NoteEntry {
+    /// A note of type `note_type` owned by `name`, carrying `desc`.
+    #[must_use]
+    pub fn new(note_type: u32, name: impl Into<String>, desc: Vec<u8>) -> Self {
+        Self {
+            note_type,
+            name: name.into(),
+            desc,
+        }
+    }
+}
+
+impl FnDecl {
+    /// An untyped function with no attributes and no local declarations.
+    #[must_use]
+    pub fn new(addr: Option<u64>, name: impl Into<String>, body: Vec<Stmt>) -> Self {
+        Self {
+            addr,
+            name: name.into(),
+            attrs: Vec::new(),
+            signature: None,
+            locals: Vec::new(),
+            body,
+        }
+    }
+}
+
+impl LocalDecl {
+    /// A local `name` of type `ty`, stored as `kind` says.
+    #[must_use]
+    pub fn new(name: impl Into<String>, ty: Type, kind: LocalKind) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+            kind,
+        }
+    }
+}
+
+impl Signature {
+    /// A signature with these parameters and return type.
+    #[must_use]
+    pub fn new(params: Vec<Param>, return_type: Type) -> Self {
+        Self {
+            params,
+            return_type,
+        }
+    }
+}
+
+impl Param {
+    /// A parameter `name` of type `ty`, with no location annotation.
+    #[must_use]
+    pub fn new(name: impl Into<String>, ty: Type) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+            location: None,
         }
     }
 }

@@ -22,6 +22,7 @@ pub const HEADER_SIZE: usize = 40;
 
 /// The PE fields a TE header keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TeHeader {
     pub machine: u16,
     pub number_of_sections: u8,

@@ -11,7 +11,8 @@ pub const SUFFIX_SIGNATURE: [u8; 3] = *b"UFD";
 pub const DFUSE_SIGNATURE: [u8; 5] = *b"DfuSe";
 
 /// The DFU suffix.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Suffix {
     pub device: u16,
     pub product: u16,
@@ -65,14 +66,16 @@ pub fn crc(covered: &[u8]) -> u32 {
 }
 
 /// One DfuSe element: a load address and its data.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Element {
     pub addr: u32,
     pub data: Vec<u8>,
 }
 
 /// One DfuSe target (an alternate setting).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Target {
     pub alternate: u8,
     /// `bTargetNamed`, as written.
@@ -93,7 +96,8 @@ impl Target {
 }
 
 /// A DfuSe image (the firmware part, before the suffix).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct DfuSe {
     pub version: u8,
     /// `DFUImageSize` as written.

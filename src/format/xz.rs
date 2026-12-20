@@ -66,6 +66,7 @@ pub fn check_size(check: u8) -> usize {
 
 /// A whole xz file: one or more streams, then any bytes that are not.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct XzFile {
     pub streams: Vec<Stream>,
     /// Bytes after the last stream and its padding.
@@ -74,6 +75,7 @@ pub struct XzFile {
 
 /// One stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Stream {
     /// Check type in the header's stream flags.
     pub check: u8,
@@ -93,6 +95,7 @@ pub struct Stream {
 
 /// One block.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Block {
     pub header: BlockHeader,
     /// The compressed data.
@@ -106,6 +109,7 @@ pub struct Block {
 
 /// A block header. Its size byte and flags follow from the fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BlockHeader {
     pub compressed_size: Option<u64>,
     pub uncompressed_size: Option<u64>,
@@ -118,6 +122,7 @@ pub struct BlockHeader {
 
 /// A filter and its properties.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Filter {
     pub id: u64,
     pub props: Vec<u8>,
@@ -125,6 +130,7 @@ pub struct Filter {
 
 /// The index; its record count follows from `records`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Index {
     pub records: Vec<Record>,
     /// Index padding as stored (zeros in a valid file).
@@ -134,6 +140,7 @@ pub struct Index {
 
 /// An index record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Record {
     /// Block header + compressed data + check, without block padding.
     pub unpadded_size: u64,

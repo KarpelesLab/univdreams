@@ -69,6 +69,7 @@ pub enum InsnKind {
 /// One decoded AArch64 instruction. Carries the raw 4-byte
 /// encoding, the address it lived at, and a coarse `InsnKind`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DecodedInsn {
     pub addr: VAddr,
     pub bytes: [u8; INSN_SIZE],

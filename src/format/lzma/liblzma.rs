@@ -33,6 +33,7 @@ const FIX4: usize = (HASH2_SIZE + HASH3_SIZE) as usize;
 
 /// LZMA2 encoder settings (`lzma_options_lzma` in normal mode, BT4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Options {
     pub dict_size: u32,
     pub lc: u32,

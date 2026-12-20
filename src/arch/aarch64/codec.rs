@@ -11,6 +11,7 @@ use crate::arch::codec::{ArchCodec, ArchError, EncodeHints};
 
 /// Stateless aarch64 codec.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct Aarch64Codec;
 
 impl ArchCodec for Aarch64Codec {

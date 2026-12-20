@@ -7,6 +7,7 @@
 
 /// One row in the opcode table.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct OpInfo {
     pub mnemonic: Mnemonic,
     pub mode: AddressingMode,

@@ -26,6 +26,7 @@ const FCOMMENT: u8 = 16;
 
 /// The fixed and optional header fields of a gzip member.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Header {
     pub flags: u8,
     pub mtime: u32,
@@ -120,6 +121,7 @@ impl Header {
 
 /// One gzip member and what follows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GzipFile {
     pub header: Header,
     /// Header length in bytes.
@@ -194,6 +196,7 @@ pub fn crc32(bytes: &[u8]) -> u32 {
 
 /// A compressor whose output can be reproduced exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Deflater {
     /// zlib's `deflate` at this level (default memory level and
     /// window), as `gzip`-wrapping libraries and `zlib.compress` use.

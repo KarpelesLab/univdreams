@@ -15,7 +15,7 @@
 use crate::common::VAddr;
 
 /// Errors returned by `RawImage` accessors.
-#[derive(Debug, thiserror::Error, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
     #[error("address {addr:#06x} is outside the image (load=[{load:#06x}, {end:#06x}))")]
@@ -28,6 +28,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// A flat byte image mapped at `load_addr`.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RawImage {
     pub bytes: Vec<u8>,
     pub load_addr: u64,

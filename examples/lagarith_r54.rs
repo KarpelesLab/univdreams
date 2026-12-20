@@ -94,15 +94,16 @@ impl Fmt {
         }
     }
     fn bih(self, w: u32, h: u32) -> Bih {
-        Bih {
-            bi_size: 40,
-            width: w as i32,
-            height: h as i32,
-            planes: 1,
-            bit_count: self.bit_count(),
-            compression: self.compression(),
-            size_image: self.frame_bytes(w, h),
-            ..Bih::default()
+        {
+            let mut bih = Bih::default();
+            bih.bi_size = 40;
+            bih.width = w as i32;
+            bih.height = h as i32;
+            bih.planes = 1;
+            bih.bit_count = self.bit_count();
+            bih.compression = self.compression();
+            bih.size_image = self.frame_bytes(w, h);
+            bih
         }
     }
 }
@@ -112,15 +113,16 @@ impl Fmt {
 /// `ICDecompressQuery` rejects (`ICERR_BADFORMAT`) a mismatch, so the
 /// decoder side must carry the same depth.
 fn lags_bih(fmt: Fmt, w: u32, h: u32, len: usize) -> Bih {
-    Bih {
-        bi_size: 40,
-        width: w as i32,
-        height: h as i32,
-        planes: 1,
-        bit_count: fmt.bit_count(),
-        compression: *b"LAGS",
-        size_image: len as u32,
-        ..Bih::default()
+    {
+        let mut bih = Bih::default();
+        bih.bi_size = 40;
+        bih.width = w as i32;
+        bih.height = h as i32;
+        bih.planes = 1;
+        bih.bit_count = fmt.bit_count();
+        bih.compression = *b"LAGS";
+        bih.size_image = len as u32;
+        bih
     }
 }
 

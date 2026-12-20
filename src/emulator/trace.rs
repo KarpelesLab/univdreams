@@ -61,6 +61,7 @@ impl WatchMode {
 
 /// One installed watchpoint covering `[addr, addr+size)`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Watchpoint {
     pub addr: u32,
     pub size: u32,
@@ -86,6 +87,7 @@ impl Watchpoint {
 /// indirection, and shared via `&mut` with the higher layers
 /// (Cpu, Sandbox, Win32 dispatch) that emit their own probe
 /// flavours.
+#[non_exhaustive]
 pub struct TraceState {
     /// Active watchpoints. Linear-scan inside hot paths; we don't
     /// expect more than a handful at a time per spec.

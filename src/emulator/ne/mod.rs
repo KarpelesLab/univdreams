@@ -71,6 +71,7 @@ pub enum NeLoadError {
 
 /// A loaded NE module, ready to run in 16-bit segmented mode.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct NeImage {
     pub module_name: String,
     /// Entry point as a far `CS:IP` (CS is the 1-based segment number,

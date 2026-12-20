@@ -69,6 +69,7 @@ pub type StubFn = fn(&mut Cpu, &mut Mmu, &mut HostState, &mut Registry) -> Resul
 /// [`HostState::trace_stubs`] is set; the [`HostState::stub_calls`]
 /// vector accumulates these in call order.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct StubCall {
     /// The DLL the call targeted (`"kernel32.dll"`, …).
     pub dll: String,
@@ -89,6 +90,7 @@ pub struct StubCall {
 
 /// Information stored alongside each stub.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct StubEntry {
     pub dll: String,
     pub name: String,
@@ -153,6 +155,7 @@ impl core::fmt::Display for Win32Error {
 /// One entry in the open-codec table — a "Handle to Installable
 /// Compressor" in MSDN's vfw32 vocabulary.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct HicEntry {
     /// 4-byte fcc type ('VIDC' for video).
     pub fcc_type: u32,
@@ -183,6 +186,7 @@ pub struct HicEntry {
 /// host-side trace buffers, the clock, the instruction budget)
 /// stays on [`HostState`].
 #[derive(Default)]
+#[non_exhaustive]
 pub struct ProcessState {
     /// Synthetic process identifier. `1` for the bootstrap
     /// process; `CreateProcessA` mints monotonically
@@ -353,6 +357,7 @@ pub struct ProcessState {
 /// writing into the VFS mid-enum doesn't perturb the
 /// caller's sequence.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct FindHandle {
     /// Resolved matching paths, in deterministic order.
     pub matches: Vec<String>,
@@ -419,6 +424,7 @@ impl ProcessState {
 /// thread (its register file lives on `Sandbox::cpu`) and
 /// `Some(cpu)` for any thread that has been suspended,
 /// preempted, or is waiting on a synchronization object.
+#[non_exhaustive]
 pub struct ThreadState {
     /// Synthetic thread identifier. The first thread is `1`;
     /// `CreateThread` mints monotonically increasing values.
@@ -511,6 +517,7 @@ pub const DEFAULT_QUANTUM: u32 = 10_000;
 /// / etc. continue to compile unchanged. The split prepares
 /// Phase 5 of the scheduler refactor (`CreateProcessA` spawning
 /// a real child PE) without churning every Win32 stub today.
+#[non_exhaustive]
 pub struct HostState {
     /// Process table keyed by PID. The bootstrap process has
     /// `pid = 1`; `CreateProcessA` mints children with
@@ -963,6 +970,7 @@ pub struct Registry {
 
 /// One data-import slot, addressed via [`Registry::resolve`].
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct DataImport {
     /// Guest address of the 4-byte slot. The PE loader patches
     /// the IAT entry with this value.
@@ -989,6 +997,7 @@ const DATA_IMPORT_END: u32 = DATA_IMPORT_BASE + DATA_IMPORT_SIZE;
 /// stubs verify the caller's hInstall matches before serving
 /// the request.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct MsiSession {
     /// Token the DLL CA was invoked with. msi.dll stubs check
     /// the caller's `hInstall` argument against this; mismatch

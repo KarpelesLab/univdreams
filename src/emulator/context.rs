@@ -38,6 +38,7 @@ use std::collections::BTreeMap;
 /// (Not `Clone`: the filesystem is now a [`MountTable`](crate::emulator::fsmount::MountTable)
 /// which may carry non-cloneable overlay backends.)
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct Context {
     /// Per-instance filesystem (a mount table whose default root is the
     /// in-memory [`VirtualFs`]), if attached.
@@ -91,6 +92,7 @@ pub struct VirtualFs {
 
 /// One open file handle's state.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct FileHandle {
     /// Normalised path the handle refers to.
     pub path: String,
@@ -439,6 +441,7 @@ pub struct VirtualRegistry {
 
 /// One open registry key.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct OpenKey {
     pub path: String,
 }
