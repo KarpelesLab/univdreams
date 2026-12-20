@@ -26,6 +26,7 @@ pub mod cpu_detect;
 mod eh_frame;
 mod entry;
 mod function_map;
+pub mod load_addr;
 mod plt;
 mod signatures;
 mod symbols;

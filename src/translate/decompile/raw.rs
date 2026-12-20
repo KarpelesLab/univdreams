@@ -39,6 +39,87 @@ pub fn decompile_raw_entry(bytes: &[u8], arch: Option<&str>, load_addr: u64, ent
 /// listing.
 pub const GUESS_DISASSEMBLY_LIMIT: usize = 16 << 20;
 
+/// How to read a headerless image, with the evidence for any guesses.
+/// Use this only where no container header specifies the layout.
+#[derive(Debug)]
+pub struct RawLayout<'a> {
+    pub arch: &'a str,
+    pub load_addr: u64,
+    pub cpu_guess: Option<crate::analysis::cpu_detect::CpuGuess>,
+    pub evidence: Option<crate::analysis::load_addr::Evidence>,
+    disassemble: bool,
+}
+
+impl<'a> RawLayout<'a> {
+    /// Infer missing fields. A Cortex-M vector table can identify
+    /// Thumb even in code too short for statistical CPU detection.
+    #[must_use]
+    pub fn detect(bytes: &[u8], arch: Option<&'a str>, load_addr: Option<u64>) -> Self {
+        use crate::analysis::{cpu_detect, load_addr};
+        let vectors = arch
+            .is_none_or(|a| a.eq_ignore_ascii_case("thumb"))
+            .then(|| load_addr::cortex_m(bytes))
+            .flatten();
+        let cpu_guess = if arch.is_none() && vectors.is_none() {
+            cpu_detect::detect_cpu(bytes)
+        } else {
+            None
+        };
+        let name = arch.unwrap_or_else(|| {
+            if vectors.is_some() {
+                "thumb"
+            } else {
+                cpu_guess.map_or("unknown", |g| g.cpu.arch)
+            }
+        });
+        let address = if load_addr.is_none() {
+            vectors.or_else(|| load_addr::detect(bytes, name))
+        } else {
+            vectors.filter(|v| Some(v.base) == load_addr)
+        };
+        Self {
+            arch: name,
+            load_addr: load_addr.or(address.map(|a| a.base)).unwrap_or(0),
+            cpu_guess,
+            evidence: address.map(|a| a.evidence),
+            disassemble: arch.is_some() || bytes.len() <= GUESS_DISASSEMBLY_LIMIT,
+        }
+    }
+
+    /// Preserve vector words as data and split the reset handler
+    /// out as a named function.
+    #[must_use]
+    pub fn decompile(&self, bytes: &[u8]) -> UdFile {
+        if let Some(crate::analysis::load_addr::Evidence::CortexM { reset }) = self.evidence {
+            let known = Known::from([(reset, "reset".to_string())]);
+            if let Some((vectors, code)) = bytes.split_at_checked(64) {
+                let mut items = vec![Item::Raw {
+                    addr: self.load_addr,
+                    bytes: vectors.to_vec(),
+                }];
+                items.extend(raw_items(
+                    code,
+                    self.arch,
+                    self.load_addr + 64,
+                    self.disassemble,
+                    &known,
+                ));
+                return UdFile {
+                    module: raw_module(bytes, self.arch, self.load_addr),
+                    items,
+                };
+            }
+        }
+        decompile_raw(
+            bytes,
+            self.arch,
+            self.load_addr,
+            self.disassemble,
+            &Known::new(),
+        )
+    }
+}
+
 /// [`decompile_raw_opaque`] for an image whose CPU nothing names: the
 /// one [`crate::analysis::cpu_detect::detect_cpu`] finds, if any
 /// (disassembled up to [`GUESS_DISASSEMBLY_LIMIT`]), else `"unknown"`.
@@ -74,11 +155,18 @@ fn decompile_raw(
     disassemble: bool,
     known: &Known,
 ) -> UdFile {
+    UdFile {
+        module: raw_module(bytes, arch, load_addr),
+        items: raw_items(bytes, arch, load_addr, disassemble, known),
+    }
+}
+
+fn raw_module(bytes: &[u8], arch: &str, load_addr: u64) -> Module {
     let field = |name: &str, value| Field {
         name: name.into(),
         value,
     };
-    let module = Module {
+    Module {
         fields: vec![
             field("arch", Value::String(arch.into())),
             field("format", Value::String("raw".into())),
@@ -88,14 +176,23 @@ fn decompile_raw(
                 Value::Block(vec![field("file_size", Value::Int(bytes.len() as u64))]),
             ),
         ],
-    };
+    }
+}
+
+fn raw_items(
+    bytes: &[u8],
+    arch: &str,
+    load_addr: u64,
+    disassemble: bool,
+    known: &Known,
+) -> Vec<Item> {
     // x86 and AArch64: the hand-written decoders.
     if let Some(native) = super::native::Native::from_arch(arch)
         && disassemble
         && !bytes.is_empty()
         && let Some(items) = super::native::code_items(native, load_addr, bytes, known)
     {
-        return UdFile { module, items };
+        return items;
     }
     // Disassembled when a SLEIGH spec covers `arch`; Thumb is ARM's
     // language started in Thumb mode.
@@ -109,17 +206,16 @@ fn decompile_raw(
         .filter(|_| disassemble && !bytes.is_empty())
         .and_then(|lang| super::sleigh::code_items_with(lang, load_addr, bytes, &modes, known));
     if let Some(items) = code {
-        return UdFile { module, items };
+        return items;
     }
-    let items = bytes
+    bytes
         .chunks(BLOCK)
         .enumerate()
         .map(|(i, chunk)| Item::Raw {
             addr: load_addr + (i * BLOCK) as u64,
             bytes: chunk.to_vec(),
         })
-        .collect();
-    UdFile { module, items }
+        .collect()
 }
 
 /// [`decompile_raw_opaque`], pretty-printed.

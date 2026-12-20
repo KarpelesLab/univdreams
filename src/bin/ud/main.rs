@@ -86,8 +86,9 @@ enum Command {
         #[arg(long)]
         arch: Option<String>,
 
-        /// Headerless input: the address it loads at (default 0; a 6502
-        /// image defaults to ending at $FFFF).
+        /// Headerless input: override the load address. Otherwise try
+        /// Cortex-M vectors or absolute string pointers, falling back
+        /// to 0. A 6502 image defaults to ending at $FFFF.
         #[arg(long, value_parser = parse_u64)]
         load_addr: Option<u64>,
 
@@ -1012,20 +1013,50 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             };
             let bytes =
                 std::fs::read(&input).with_context(|| format!("read {}", input.display()))?;
-            let headerless = |bytes: &[u8], arch: &str| -> anyhow::Result<String> {
-                if arch == "6502" {
-                    let load = load_addr.unwrap_or(0x10000 - bytes.len() as u64);
+            let headerless = |bytes: &[u8], arch: Option<&str>| -> anyhow::Result<String> {
+                use univdreams::translate::decompile::raw::{GUESS_DISASSEMBLY_LIMIT, RawLayout};
+                if arch == Some("6502") {
+                    let load =
+                        load_addr.unwrap_or_else(|| 0x10000u64.saturating_sub(bytes.len() as u64));
                     let image = univdreams::format::raw::RawImage::new(bytes.to_vec(), load);
                     return univdreams::translate::decompile::decompile_raw_6502_to_text(&image)
                         .with_context(|| format!("decompile {} as 6502 raw", input.display()));
                 }
-                Ok(
-                    univdreams::translate::decompile::decompile_raw_opaque_to_text(
-                        bytes,
-                        arch,
-                        load_addr.unwrap_or(0),
-                    ),
-                )
+                let layout = RawLayout::detect(bytes, arch, load_addr);
+                anyhow::ensure!(
+                    layout.load_addr.checked_add(bytes.len() as u64).is_some(),
+                    "image exceeds address space"
+                );
+                if let Some(guess) = layout.cpu_guess {
+                    eprintln!(
+                        "{}: detected CPU: {} (--arch {}; score {:.0}, next {:.0})",
+                        input.display(),
+                        guess.cpu.name,
+                        guess.cpu.arch,
+                        guess.score,
+                        guess.runner_up,
+                    );
+                }
+                if let Some(reason) = layout.evidence
+                    && load_addr.is_none()
+                {
+                    eprintln!(
+                        "{}: detected {} load address {:#x} ({reason})",
+                        input.display(),
+                        layout.arch,
+                        layout.load_addr
+                    );
+                }
+                if arch.is_none()
+                    && layout.arch != "unknown"
+                    && bytes.len() > GUESS_DISASSEMBLY_LIMIT
+                {
+                    eprintln!(
+                        "{}: too large to disassemble without --arch",
+                        input.display()
+                    );
+                }
+                Ok(univdreams::ast::emit(&layout.decompile(bytes)))
             };
             let container = univdreams::format::elf::is_elf64_le(&bytes)
                 || univdreams::format::ne::is_ne(&bytes)
@@ -1039,7 +1070,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 Some(name) => Some(name),
             };
             let source = if let Some(arch) = given.filter(|_| !container) {
-                headerless(&bytes, arch)?
+                headerless(&bytes, Some(arch))?
             } else if univdreams::format::elf::is_elf64_le(&bytes) {
                 match univdreams::format::elf::Elf64File::parse(&bytes) {
                     Err(e) => {
@@ -1144,10 +1175,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 // Intel HEX, S-records, gzip, …: the container's layout
                 // with each payload decompiled on its own.
                 univdreams::ast::emit(&ast)
-            } else if arch.is_some() {
+            } else if given.is_some() {
                 // `--arch` was given for something that only looked
                 // like a container.
-                headerless(&bytes, arch.as_deref().unwrap_or("unknown"))?
+                headerless(&bytes, given)?
             } else if univdreams::format::evm::looks_like_evm(&bytes) {
                 // Headerless: after the magic-number formats, before
                 // the permissive 6502 heuristic.
@@ -1156,35 +1187,12 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 // Hex text (`solc --bin`, explorers, RPC dumps) is how
                 // bytecode usually travels; decompile the decoded bytes.
                 evm(&code)
-            } else if let Some(load_addr) = univdreams::cli::raw_6502_load_addr(&bytes) {
-                let image = univdreams::format::raw::RawImage::new(bytes, load_addr);
-                univdreams::translate::decompile::decompile_raw_6502_to_text(&image)
-                    .with_context(|| format!("decompile {} as 6502 raw", input.display()))?
+            } else if univdreams::analysis::load_addr::cortex_m(&bytes).is_none()
+                && univdreams::cli::raw_6502_load_addr(&bytes).is_some()
+            {
+                headerless(&bytes, Some("6502"))?
             } else {
-                // Nothing recognised it: the CPU it looks like, or opaque
-                // bytes.
-                let (ast, guess) = univdreams::translate::decompile::decompile_raw_guessed(
-                    &bytes,
-                    load_addr.unwrap_or(0),
-                );
-                if let Some(guess) = guess {
-                    let large =
-                        bytes.len() > univdreams::translate::decompile::GUESS_DISASSEMBLY_LIMIT;
-                    eprintln!(
-                        "{}: detected CPU: {} (--arch {}; score {:.0}, next {:.0}){}",
-                        input.display(),
-                        guess.cpu.name,
-                        guess.cpu.arch,
-                        guess.score,
-                        guess.runner_up,
-                        if large {
-                            "; too large to disassemble without --arch"
-                        } else {
-                            ""
-                        }
-                    );
-                }
-                univdreams::ast::emit(&ast)
+                headerless(&bytes, None)?
             };
             if let Some(path) = out {
                 std::fs::write(&path, source)
@@ -1204,16 +1212,20 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             for input in &inputs {
                 let bytes =
                     std::fs::read(input).with_context(|| format!("read {}", input.display()))?;
-                let verdict = cpu_detect::detect_cpu(&bytes)
-                    .map_or_else(|| "unknown".to_string(), |g| g.cpu.arch.to_string());
+                let layout =
+                    univdreams::translate::decompile::raw::RawLayout::detect(&bytes, None, None);
+                let verdict = layout.arch;
                 if verbose {
                     let scores: Vec<String> = cpu_detect::cpu_scores(&bytes)
                         .iter()
                         .filter(|s| s.score > 0.0)
                         .map(|s| format!("{}={:.0}", s.cpu.arch, s.score))
                         .collect();
+                    let address = layout.evidence.map_or_else(String::new, |reason| {
+                        format!(" load_addr={:#x} ({reason})", layout.load_addr)
+                    });
                     println!(
-                        "{}\t{verdict}\tsmooth={:.2} {}",
+                        "{}\t{verdict}\tsmooth={:.2} {}{address}",
                         input.display(),
                         cpu_detect::smoothness(&bytes),
                         scores.join(" ")
