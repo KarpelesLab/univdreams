@@ -5,7 +5,7 @@
 //! file bytes as top-level `@raw(file_offset, [bytes])` blocks, except
 //! its code sections: those are disassembled (arm64/arm64e and x86-64,
 //! [`super::native`]) into functions of pinned instructions, starting
-//! at symbols, the `LC_MAIN` entry, `LC_FUNCTION_STARTS` and call
+//! at symbols, import stubs, the `LC_MAIN` entry, `LC_FUNCTION_STARTS` and call
 //! targets. Fat (universal) files are a container of these
 //! (`macho_fat`, [`super::container`]).
 //!
@@ -232,6 +232,8 @@ struct CodeSection {
     addr: u64,
     offset: u64,
     size: u64,
+    /// For S_SYMBOL_STUBS, first indirect symbol index and stub size.
+    stubs: Option<(u32, u32)>,
 }
 
 impl CodeSection {
@@ -250,7 +252,8 @@ fn code_sections(macho: &MachoFile) -> Vec<CodeSection> {
             // Zero-fill kinds have no bytes in the file.
             let zerofill = matches!(s.flags & 0xff, 0x01 | 0x0c | 0x12);
             let off = u64::from(s.offset);
-            if s.flags & INSTRUCTIONS != 0
+            let stubs = (s.flags & 0xff == 0x08).then_some((s.reserved1, s.reserved2));
+            if (s.flags & INSTRUCTIONS != 0 || stubs.is_some())
                 && !zerofill
                 && s.size > 0
                 && off >= seg.fileoff
@@ -261,6 +264,7 @@ fn code_sections(macho: &MachoFile) -> Vec<CodeSection> {
                     addr: s.addr,
                     offset: off,
                     size: s.size,
+                    stubs,
                 });
             }
         }
@@ -275,6 +279,57 @@ fn code_sections(macho: &MachoFile) -> Vec<CodeSection> {
         keep
     });
     out
+}
+
+/// The indirect table in LC_DYSYMTAB holds indices into LC_SYMTAB.
+/// A stub section indexes it from reserved1, one entry per reserved2
+/// bytes. Look up the targets before decoding so calls across sections
+/// and the stubs themselves use the same name.
+fn name_stubs(
+    macho: &MachoFile,
+    file: &[u8],
+    symbols: &[MachoSymbol],
+    sections: &[CodeSection],
+    known: &mut Known,
+) {
+    let Some(table) = macho
+        .commands
+        .iter()
+        .find(|c| c.cmd == LC_DYSYMTAB)
+        .and_then(|c| LcDysymtab::decode(&c.body))
+    else {
+        return;
+    };
+    let Some(data) = file.get(table.indirectsymoff as usize..) else {
+        return;
+    };
+    let count = (table.nindirectsyms as usize).min(data.len() / 4);
+    for section in sections {
+        let Some((first, width)) = section.stubs else {
+            continue;
+        };
+        if first as usize >= count || width == 0 {
+            continue;
+        }
+        let entries = &data[first as usize * 4..count * 4];
+        for (i, &index) in entries.as_chunks::<4>().0.iter().enumerate() {
+            let offset = i as u64 * u64::from(width);
+            if offset + u64::from(width) > section.size {
+                break;
+            }
+            // LOCAL and ABS entries are flags, not symbol indices.
+            let index = u32::from_le_bytes(index);
+            if index & 0xc000_0000 == 0
+                && let Some(sym) = symbols.get(index as usize)
+                && !sym.name.is_empty()
+                && sym.name != "<bad strx>"
+            {
+                known
+                    .entry(section.addr + offset)
+                    .or_insert_with(|| sym.name.clone());
+            }
+        }
+    }
 }
 
 /// Functions known before disassembly, by address: defined symbols
@@ -303,6 +358,7 @@ fn known_functions(
             }
         }
     }
+    name_stubs(macho, file, symbols, sections, &mut known);
     for cmd in &macho.commands {
         if cmd.cmd == LC_MAIN
             && let Some(main) = LcMain::decode(&cmd.body)
@@ -1225,7 +1281,7 @@ mod tests {
     }
 
     /// `__text` and `__stubs` are disassembled: `_main` from the symbol
-    /// table, the stub it calls from the `bl`/`call`.
+    /// table, the stub it calls from the indirect symbol table.
     #[test]
     fn code_is_disassembled_into_functions() {
         for (name, main, stub) in [
@@ -1240,12 +1296,37 @@ mod tests {
             let fns = functions(&v.ast);
             assert_eq!(fns.len(), 2, "{name}: {fns:?}");
             assert_eq!((fns[0].0, fns[0].1.as_str()), (main.0, "_main"), "{name}");
-            assert_eq!((fns[1].0, fns[1].1.as_str()), (stub.0, "sub_100000494"));
+            assert_eq!((fns[1].0, fns[1].1.as_str()), (stub.0, "_puts"));
+            let src = crate::ast::emit(&v.ast);
+            assert!(
+                src.contains("call _puts") || src.contains("bl _puts"),
+                "{name}"
+            );
             assert_eq!(fns[1].2, stub.1, "{name}");
             if main.1 > 0 {
                 assert_eq!(fns[0].2, main.1, "{name}");
             }
             compiles_back(&v.ast, &bytes);
+        }
+    }
+
+    #[test]
+    fn indirect_stub_indices_are_checked() {
+        let mut bytes = fixture("hello-clang-macho-x86_64");
+        let macho = MachoFile::parse(&bytes).unwrap();
+        let table = macho
+            .commands
+            .iter()
+            .find(|c| c.cmd == LC_DYSYMTAB)
+            .and_then(|c| LcDysymtab::decode(&c.body))
+            .unwrap();
+        let off = table.indirectsymoff as usize;
+        for index in [0x8000_0000_u32, 0x4000_0000, 0xc000_0000, 99] {
+            bytes[off..off + 4].copy_from_slice(&index.to_le_bytes());
+            let macho = MachoFile::parse(&bytes).unwrap();
+            let ast = decompile_macho(&macho);
+            assert_eq!(functions(&ast)[1].1, "sub_100000494");
+            compiles_back(&ast, &bytes);
         }
     }
 
@@ -1259,7 +1340,7 @@ mod tests {
         let ast = decompile_macho_keeping(&macho, &bytes, Some(&keep));
         let fns = functions(&ast);
         assert_eq!(fns.len(), 1);
-        assert_eq!(fns[0].1, "sub_100000494");
+        assert_eq!(fns[0].1, "_puts");
         compiles_back(&ast, &bytes);
         let ast = decompile_macho_keeping(&macho, &bytes, None);
         assert!(functions(&ast).is_empty());
