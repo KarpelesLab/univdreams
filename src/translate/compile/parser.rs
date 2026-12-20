@@ -57,10 +57,6 @@ struct Parser<'a> {
     /// fixtures without an explicit `bits` field still encode
     /// correctly.
     bits: u32,
-    /// Fields of the `@module` whose items are being parsed: the file's
-    /// own, or inside a container's payload `@section`, that payload's
-    /// module fields (from the container's `build.parts`).
-    scope: Vec<crate::ast::Field>,
     /// Start locations of the statements being parsed, outermost first,
     /// so an unexpected end of input can say where it went wrong.
     open_stmts: Vec<(u32, u32)>,
@@ -76,7 +72,6 @@ impl<'a> Parser<'a> {
             tokens,
             previous_line: 0,
             bits: 32,
-            scope: Vec::new(),
             open_stmts: Vec::new(),
         })
     }
@@ -176,10 +171,9 @@ impl<'a> Parser<'a> {
         // pick the matching codec width without re-walking the
         // module fields per stmt.
         self.bits = module_bits(&module.fields).unwrap_or(32);
-        self.scope.clone_from(&module.fields);
         let mut items = Vec::new();
         while self.peek().kind != TokenKind::Eof {
-            items.push(self.parse_item()?);
+            items.push(self.parse_item(&module.fields)?);
         }
         Ok(UdFile { module, items })
     }
@@ -484,13 +478,13 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_item(&mut self) -> Result<Item, ParseError> {
+    fn parse_item(&mut self, scope: &[Field]) -> Result<Item, ParseError> {
         match self.peek().kind.clone() {
             TokenKind::Comment(text) => {
                 self.bump()?;
                 Ok(Item::Comment(text))
             }
-            TokenKind::At => self.parse_at_directive(),
+            TokenKind::At => self.parse_at_directive(scope),
             TokenKind::Ident(ref name) if name == "fn" => self.parse_fn(None),
             other => Err(ParseError::Expected {
                 expected: "a top-level item (`@addr`, `@raw`, `@section`, `fn`, or `// comment`)"
@@ -503,7 +497,7 @@ impl<'a> Parser<'a> {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn parse_at_directive(&mut self) -> Result<Item, ParseError> {
+    fn parse_at_directive(&mut self, scope: &[Field]) -> Result<Item, ParseError> {
         self.expect(&TokenKind::At, "`@`")?;
         let dir_tok = self.peek().clone();
         let name = self.expect_ident("directive name")?;
@@ -617,21 +611,16 @@ impl<'a> Parser<'a> {
                 let addr = self.expect_int("section start address")?;
                 self.expect(&TokenKind::RParen, "`)` to close `@section`")?;
                 self.expect(&TokenKind::LBrace, "`{` to open section body")?;
-                // A container's payload section is parsed in the scope
-                // of the payload's own module.
-                let saved = container_part(&self.scope, &section_name).map(|fields| {
-                    let bits =
-                        std::mem::replace(&mut self.bits, module_bits(&fields).unwrap_or(32));
-                    (bits, std::mem::replace(&mut self.scope, fields))
-                });
+                // Borrow the payload module from build.parts. A container can
+                // nest many levels of module metadata and large byte lists.
+                let saved_bits = self.bits;
+                let scope = container_part(scope, &section_name).unwrap_or(scope);
+                self.bits = module_bits(scope).unwrap_or(32);
                 let mut items = Vec::new();
                 while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-                    items.push(self.parse_item()?);
+                    items.push(self.parse_item(scope)?);
                 }
-                if let Some((bits, scope)) = saved {
-                    self.bits = bits;
-                    self.scope = scope;
-                }
+                self.bits = saved_bits;
                 self.expect(&TokenKind::RBrace, "`}` to close section body")?;
                 Ok(Item::Section {
                     name: section_name,
@@ -776,6 +765,8 @@ impl<'a> Parser<'a> {
         while self.peek().kind != TokenKind::RBrace {
             body.push(self.parse_stmt_list_one()?);
         }
+        // Spare statement slots can nearly double a function's footprint.
+        body.shrink_to_fit();
         Ok(body)
     }
 
@@ -944,7 +935,7 @@ impl<'a> Parser<'a> {
             .map(|i| self.tokens[i].clone());
         let dst = self.src[stmt_start..dst_end].trim().to_string();
         let (src, bytes) = if let Some(btok) = bytes_tok {
-            let src = self.src[last_eq_tok.end..btok.start].trim().to_string();
+            let src = self.src[last_eq_tok.end..btok.start].trim();
             // Advance to the byte list and parse it.
             while self.peek().start < btok.start {
                 self.bump()?;
@@ -968,15 +959,13 @@ impl<'a> Parser<'a> {
                 last_tok_end = tok.end;
                 self.bump()?;
             }
-            let src = self.src[last_eq_tok.end..last_tok_end].trim().to_string();
+            let src = self.src[last_eq_tok.end..last_tok_end].trim();
             (src, Vec::new())
         };
         // Strip a trailing `;` from `src` if present (RegArith
         // canonical form emits `dst op src;` with the semicolon
         // inside the captured range).
-        let src = src
-            .strip_suffix(';')
-            .map_or(src.clone(), |s| s.trim().to_string());
+        let src = src.strip_suffix(';').unwrap_or(src).trim_end().to_string();
         if let Some((_prev_idx, _len)) = compound_op {
             let op = self.src[dst_end..last_eq_tok.end].trim().to_string();
             return Ok(Stmt::RegArith {
@@ -2338,11 +2327,8 @@ fn module_bits(fields: &[crate::ast::Field]) -> Option<u32> {
 
 /// The module fields of payload `name` in a container module's
 /// `build.parts`.
-fn container_part(module: &[crate::ast::Field], name: &str) -> Option<Vec<crate::ast::Field>> {
-    use crate::ast::Value;
-    // Only the part is copied: `build` holds every part, and a
-    // container has many.
-    fn block<'f>(fields: &'f [crate::ast::Field], key: &str) -> Option<&'f [crate::ast::Field]> {
+fn container_part<'a>(module: &'a [Field], name: &str) -> Option<&'a [Field]> {
+    fn block<'f>(fields: &'f [Field], key: &str) -> Option<&'f [Field]> {
         fields
             .iter()
             .find(|f| f.name == key)
@@ -2351,7 +2337,7 @@ fn container_part(module: &[crate::ast::Field], name: &str) -> Option<Vec<crate:
                 _ => None,
             })
     }
-    block(block(block(module, "build")?, "parts")?, name).map(<[_]>::to_vec)
+    block(block(block(module, "build")?, "parts")?, name)
 }
 
 fn encode_prologue_bytes(_kind: &str, params: &crate::ast::PrologueParams, bits: u32) -> Vec<u8> {
@@ -2760,6 +2746,35 @@ fn f() {
                 bytes: vec![0xcc, 0xcc, 0xcc],
             }
         );
+    }
+
+    #[test]
+    fn part_scope_sets_the_codec_and_restores_it_on_exit() {
+        let src = r#"@module {
+    bits: 32,
+    build: {parts: {payload: {bits: 64,},},},
+}
+@section("payload", 0) {
+    @section(".text", 0) { fn f() { @prologue("std", frame) } }
+}
+fn g() { @prologue("std", frame) }
+"#;
+        let file = parse(src).unwrap();
+        let Item::Section { items, .. } = &file.items[0] else {
+            panic!()
+        };
+        let Item::Section { items, .. } = &items[0] else {
+            panic!()
+        };
+        let frame = |item: &Item| {
+            let Item::Function(f) = item else { panic!() };
+            let Stmt::Prologue { bytes, .. } = &f.body[0] else {
+                panic!()
+            };
+            bytes.clone()
+        };
+        assert_eq!(frame(&items[0]), [0x55, 0x48, 0x8b, 0xec]);
+        assert_eq!(frame(&file.items[1]), [0x55, 0x8b, 0xec]);
     }
 
     #[test]

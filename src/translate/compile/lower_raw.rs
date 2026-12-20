@@ -13,6 +13,8 @@
 //! `load_addr`. Every byte in `[load_addr, load_addr + file_size)`
 //! must be covered exactly once.
 
+use std::borrow::Cow;
+
 use crate::ast::{Field, Item, Module, UdFile, Value};
 
 use crate::translate::compile::lower::lower_function_bytes;
@@ -100,27 +102,28 @@ pub(crate) fn lower_flat_image_unsized(
     place_blocks(&blocks, load_addr, end.saturating_sub(load_addr))
 }
 
+// Borrow raw regions straight from the AST and own only freshly
+// lowered functions until their addresses have been checked.
+type Block<'a> = (u64, Cow<'a, [u8]>);
+
 /// Every `@raw` block and `@addr` function of `file` lowered to bytes,
 /// in address order.
-fn flat_blocks(file: &UdFile) -> Result<Vec<(u64, Vec<u8>)>, RawLowerError> {
+fn flat_blocks(file: &UdFile) -> Result<Vec<Block<'_>>, RawLowerError> {
     // A headerless image names whatever CPU it was given or guessed
     // (`tricore`, `c166`, a Ghidra language id); one without a codec
     // still lowers, since its code is pinned bytes.
     let arch = resolve_arch_codec(&file.module)
         .unwrap_or_else(|_| Box::new(crate::arch::opaque::OpaqueCodec));
-    let mut owned_function_bytes: Vec<Vec<u8>> = Vec::new();
-    let mut blocks: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut blocks: Vec<Block<'_>> = Vec::new();
     for item in &file.items {
         match item {
-            Item::Raw { addr, bytes } => blocks.push((*addr, bytes.clone())),
+            Item::Raw { addr, bytes } => blocks.push((*addr, Cow::Borrowed(bytes))),
             Item::Function(f) => {
                 let addr = f.addr.ok_or_else(|| RawLowerError::FunctionWithoutAddr {
                     name: f.name.clone(),
                 })?;
                 let bytes = lower_function_bytes(f, arch.as_ref())?;
-                owned_function_bytes.push(bytes);
-                let last = owned_function_bytes.last().unwrap();
-                blocks.push((addr, last.clone()));
+                blocks.push((addr, Cow::Owned(bytes)));
             }
             Item::Comment(_)
             | Item::Section { .. }
@@ -130,14 +133,13 @@ fn flat_blocks(file: &UdFile) -> Result<Vec<(u64, Vec<u8>)>, RawLowerError> {
         }
     }
     blocks.sort_by_key(|(addr, _)| *addr);
-    let _ = owned_function_bytes;
     Ok(blocks)
 }
 
 /// Copy address-sorted `blocks` into an image of `file_size` bytes at
 /// `load_addr`, which they must cover exactly once.
 fn place_blocks(
-    blocks: &[(u64, Vec<u8>)],
+    blocks: &[Block<'_>],
     load_addr: u64,
     file_size: u64,
 ) -> Result<Vec<u8>, RawLowerError> {
