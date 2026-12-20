@@ -460,3 +460,54 @@ pub(super) fn pci_rom(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     }
     Some(fields)
 }
+
+/// TI boot-table addresses remain in target units in the header. The
+/// nested images use byte addresses like the rest of the raw back end.
+pub(super) fn ti_boot(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
+    use crate::format::ti_boot::{BootTable, Endian, Header};
+    let t = BootTable::parse(bytes)?;
+    let endian = match t.endian {
+        Endian::Little => "little",
+        Endian::Big => "big",
+    };
+    let mut fields = vec![
+        field("endian", Value::String(endian.into())),
+        int("entry", t.entry),
+    ];
+    let arch = match t.header {
+        Header::C28x { key, registers } => {
+            fields.push(int("key", key));
+            let words = registers
+                .into_iter()
+                .map(|w| Value::Int(w.into()))
+                .collect();
+            fields.push(field("registers", Value::List(words)));
+            "tms320c28x"
+        }
+        Header::C6000 => "tms320c6000",
+    };
+    b.module_arch = Some(arch);
+    fields.push(field("target", Value::String(arch.into())));
+    let mut blocks = Vec::new();
+    for (i, block) in t.blocks.iter().enumerate() {
+        let mut entry = vec![int("addr", block.addr)];
+        if block.pad.iter().any(|b| *b != 0) {
+            entry.push(field("pad", Value::byte_list(&block.pad)));
+        }
+        blocks.push(Value::Block(entry));
+        let start = u64::from(block.addr) * t.header.unit();
+        let pc = u64::from(t.entry) * t.header.unit();
+        b.entered_part(
+            &format!("block_{i}"),
+            start,
+            &block.data,
+            Some(arch),
+            (start..start + block.data.len() as u64)
+                .contains(&pc)
+                .then_some(pc),
+        );
+    }
+    fields.push(field("blocks", Value::List(blocks)));
+    b.blob(&mut fields, "trailer", &t.trailer);
+    Some(fields)
+}

@@ -67,6 +67,7 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
         .find(|b| !b.is_ascii_whitespace() && ![0xEF, 0xBB, 0xBF].contains(b));
     matches!(first, Some(b':' | b'S' | b'@'))
         || crate::format::cyacd::looks_like_cyacd(bytes)
+        || crate::format::ti_boot::looks_like_ti_boot(bytes)
         || bytes.starts_with(&crate::format::gzip::MAGIC)
         || bytes.starts_with(&crate::format::dtb::MAGIC.to_be_bytes())
         || bytes.starts_with(&crate::format::uimage::MAGIC.to_be_bytes())
@@ -265,6 +266,7 @@ const FORMATS: &[(&str, ParseFn)] = &[
     ("fmap", fmap::fmap),
     ("uefi_image", uefi::image),
     ("frf", vw::frf),
+    ("ti_boot", firmware::ti_boot),
 ];
 
 /// The container `bytes` parse as, with each payload decompiled, not

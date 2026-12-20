@@ -20,6 +20,7 @@
 //!   inflate; [`deflate`] reproduces zlib's and GNU gzip's streams), [`dtb`] (flattened device trees), [`uimage`] (U-Boot
 //!   legacy images), [`mbn`] (Qualcomm MBN), [`uefi`] (UEFI capsules, flash
 //!   images and firmware volumes).
+//! * [`ti_boot`] — TI C28x and C6000 boot tables.
 //! * [`ar`] — Unix `ar` archives (`.a`, `.deb`); [`tar`] — tar
 //!   archives; [`trx`] — Broadcom TRX images; [`dfu`] — USB DFU
 //!   and ST DfuSe files; [`uf2`] — UF2 block files; [`android`] —
@@ -75,6 +76,7 @@ pub mod srec;
 pub mod tar;
 pub mod te;
 pub mod text_records;
+pub mod ti_boot;
 pub mod tiano;
 pub mod titxt;
 pub mod trx;

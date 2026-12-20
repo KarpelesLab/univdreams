@@ -422,3 +422,58 @@ pub(super) fn lower_pci_rom(mut file: UdFile) -> Result<Vec<u8>> {
     }
     Ok(out)
 }
+
+pub(super) fn lower_ti_boot(mut file: UdFile) -> Result<Vec<u8>> {
+    use crate::format::ti_boot::{Block, BootTable, Endian, Header};
+    let parts = lower_parts(&mut file, "ti_boot")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "ti_boot")?;
+    let endian = match b.str("endian")? {
+        "little" => Endian::Little,
+        "big" => Endian::Big,
+        _ => return Err(b.error("expected `little` or `big` byte order")),
+    };
+    let header = match b.str("target")? {
+        "tms320c28x" => {
+            let mut registers = [0; 8];
+            let words = b.list("registers")?;
+            if words.len() != registers.len() {
+                return Err(b.error("expected eight C28x initialization words"));
+            }
+            for (r, w) in registers.iter_mut().zip(words) {
+                let Value::Int(n) = w else {
+                    return Err(b.error("expected an integer C28x initialization word"));
+                };
+                *r = u16::try_from(*n)
+                    .map_err(|_| b.error("C28x initialization word over 16 bits"))?;
+            }
+            Header::C28x {
+                key: b.int_as("key")?,
+                registers,
+            }
+        }
+        "tms320c6000" => Header::C6000,
+        _ => return Err(b.error("expected `tms320c28x` or `tms320c6000` target")),
+    };
+    let mut blocks = Vec::new();
+    for (i, v) in b.list("blocks")?.iter().enumerate() {
+        let e = b.entry(v)?;
+        let name = format!("block_{i}");
+        let data = mem
+            .part(&name)
+            .ok_or_else(|| e.error(format!("missing part `{name}`")))?;
+        blocks.push(Block {
+            addr: e.int_as("addr")?,
+            data: data.to_vec(),
+            pad: e.bytes("pad")?,
+        });
+    }
+    let table = BootTable {
+        header,
+        endian,
+        entry: b.int_as("entry")?,
+        blocks,
+        trailer: blob(&b, &mem, "trailer")?,
+    };
+    table.write_to_vec().map_err(|msg| b.error(msg))
+}

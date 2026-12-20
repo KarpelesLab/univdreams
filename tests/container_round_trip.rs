@@ -1336,3 +1336,88 @@ fn award_bios_modules_are_unpacked() {
     assert!(!out.contains("stream:"), "{out}");
     assert!(!out.contains("fresh:"), "{out}");
 }
+
+#[test]
+fn ti_boot_c28x_keeps_word_addresses_and_derives_counts() {
+    // Each address is most significant word first, including on an
+    // 8-bit stream where the low byte of each word comes first.
+    for big in [false, true] {
+        let words: [u16; 22] = [
+            if big { 0x10aa } else { 0x08aa },
+            0xabcd,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            0x003f,
+            0x8001,
+            2,
+            0x003f,
+            0x8000,
+            0x1234,
+            0x5678,
+            1,
+            0x003f,
+            0x8000,
+            0xaabb,
+            0,
+            0xffff,
+        ];
+        let encode = if big {
+            u16::to_be_bytes
+        } else {
+            u16::to_le_bytes
+        };
+        let bytes: Vec<u8> = words.into_iter().flat_map(encode).collect();
+        assert!(looks_like_container(&bytes));
+        let ast = round_trip(&bytes, "ti_boot", None);
+        let text = univdreams::ast::emit(&ast);
+        assert!(text.contains("entry: 0x3f8001"), "{text}");
+        assert!(text.contains("target: \"tms320c28x\""), "{text}");
+        assert!(text.contains("@section(\"block_0\", 0x7f0000)"), "{text}");
+        assert!(text.contains("@section(\"block_1\", 0x7f0000)"), "{text}");
+        let edit = text.replace("entry: 0x3f8001", "entry: 0x2f8001");
+        let out = lower_any(&parse(&edit).unwrap()).unwrap();
+        let mut expected = bytes.clone();
+        expected[18..20].copy_from_slice(&encode(0x002f));
+        assert_eq!(out, expected);
+
+        let bad = text
+            .replace("key: 0x8aa", "key: 0x0")
+            .replace("key: 0x10aa", "key: 0x0");
+        assert!(lower_any(&parse(&bad).unwrap()).is_err());
+    }
+}
+
+#[test]
+fn ti_boot_c6000_keeps_nonzero_alignment_bytes() {
+    for encode in [u32::to_be_bytes, u32::to_le_bytes] {
+        let mut bytes: Vec<u8> = [0x1234_8000, 5, 0x1234_8000]
+            .into_iter()
+            .flat_map(encode)
+            .collect();
+        bytes.extend([1, 2, 3, 4, 5, 0xab, 0, 0xcd]);
+        bytes.extend([0; 4]);
+        assert!(looks_like_container(&bytes));
+        let mut ast = round_trip(&bytes, "ti_boot", None);
+        let text = univdreams::ast::emit(&ast);
+        assert!(text.contains("target: \"tms320c6000\""), "{text}");
+        assert!(text.contains("pad: [0xab, 0x0, 0xcd]"), "{text}");
+        let Some(Item::Section { items, .. }) = ast.items.first_mut() else {
+            panic!()
+        };
+        let Some(Item::Raw {
+            bytes: data,
+            addr: 0x1234_8000,
+        }) = items.first_mut()
+        else {
+            panic!()
+        };
+        data[4] = 0xff;
+        bytes[16] = 0xff;
+        assert_eq!(lower_any(&ast).unwrap(), bytes);
+    }
+}
