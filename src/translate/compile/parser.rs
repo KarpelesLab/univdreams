@@ -3,9 +3,11 @@
 //! Expects the canonical-form output of [`crate::ast::emit`] plus minor
 //! whitespace variations. Errors carry a 1-indexed line/column.
 
+use std::collections::VecDeque;
+
 use crate::ast::{Field, FnDecl, Item, Module, Param, Signature, Stmt, Type, UdFile, Value};
 
-use crate::translate::compile::lexer::{LexError, Token, TokenKind, tokenize_compact};
+use crate::translate::compile::lexer::{CompactLexer, LexError, Token, TokenKind};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -39,15 +41,16 @@ fn open_at(open: &[(u32, u32)]) -> String {
 
 /// Parse `input` into an AST. Returns the first error encountered.
 pub fn parse(input: &str) -> Result<UdFile, ParseError> {
-    let tokens = tokenize_compact(input)?;
-    let mut p = Parser::new(input, tokens);
-    p.parse_file()
+    Parser::new(input)?.parse_file()
 }
 
 struct Parser<'a> {
     src: &'a str,
-    tokens: Vec<Token>,
-    pos: usize,
+    lexer: CompactLexer<'a>,
+    /// Current token followed only by pending lookahead. Most statements
+    /// need one token, moves may need their entire line.
+    tokens: VecDeque<Token>,
+    previous_line: u32,
     /// Bit width captured from `@module.bits` once the module
     /// header is parsed. Drives the prologue/epilogue codec choice
     /// for byte encoding at parse time. Defaults to 32 so legacy
@@ -58,50 +61,63 @@ struct Parser<'a> {
     /// own, or inside a container's payload `@section`, that payload's
     /// module fields (from the container's `build.parts`).
     scope: Vec<crate::ast::Field>,
-    /// Token indices of the statements being parsed, outermost first,
+    /// Start locations of the statements being parsed, outermost first,
     /// so an unexpected end of input can say where it went wrong.
-    open_stmts: Vec<usize>,
+    open_stmts: Vec<(u32, u32)>,
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a str, tokens: Vec<Token>) -> Self {
-        Self {
+    fn new(src: &'a str) -> Result<Self, LexError> {
+        let mut lexer = CompactLexer::new(src);
+        let tokens = VecDeque::from([lexer.next_token()?]);
+        Ok(Self {
             src,
+            lexer,
             tokens,
-            pos: 0,
+            previous_line: 0,
             bits: 32,
             scope: Vec::new(),
             open_stmts: Vec::new(),
-        }
+        })
     }
 
     fn peek(&self) -> &Token {
-        &self.tokens[self.pos]
+        &self.tokens[0]
     }
 
-    fn bump(&mut self) {
-        if self.pos + 1 < self.tokens.len() {
-            self.pos += 1;
+    fn ahead(&mut self, offset: usize) -> Result<&Token, LexError> {
+        while self.tokens.len() <= offset {
+            self.tokens.push_back(self.lexer.next_token()?);
         }
+        Ok(&self.tokens[offset])
+    }
+
+    fn bump(&mut self) -> Result<(), LexError> {
+        self.previous_line = self.peek().line;
+        self.tokens.pop_front();
+        if self.tokens.is_empty() {
+            self.tokens.push_back(self.lexer.next_token()?);
+        }
+        Ok(())
     }
 
     /// The `@asm("text", [bytes])` statement the lexer made one token
     /// ([`TokenKind::Asm`]) at the cursor, moved out of it.
-    fn take_asm(&mut self) -> Option<Stmt> {
-        let TokenKind::Asm(asm) = &mut self.tokens[self.pos].kind else {
-            return None;
+    fn take_asm(&mut self) -> Result<Option<Stmt>, LexError> {
+        let TokenKind::Asm(asm) = &mut self.tokens[0].kind else {
+            return Ok(None);
         };
         let (text, bytes) = std::mem::take(&mut **asm);
-        self.bump();
-        Some(Stmt::Asm { text, bytes })
+        self.bump()?;
+        Ok(Some(Stmt::Asm { text, bytes }))
     }
 
-    fn eat_kind(&mut self, kind: &TokenKind) -> bool {
+    fn eat_kind(&mut self, kind: &TokenKind) -> Result<bool, LexError> {
         if &self.peek().kind == kind {
-            self.bump();
-            true
+            self.bump()?;
+            Ok(true)
         } else {
-            false
+            Ok(false)
         }
     }
 
@@ -118,7 +134,7 @@ impl<'a> Parser<'a> {
 
     fn expect(&mut self, kind: &TokenKind, label: &str) -> Result<(), ParseError> {
         if &self.peek().kind == kind {
-            self.bump();
+            self.bump()?;
             Ok(())
         } else {
             Err(self.expected_here(label))
@@ -128,7 +144,7 @@ impl<'a> Parser<'a> {
     fn expect_ident(&mut self, label: &str) -> Result<String, ParseError> {
         if let TokenKind::Ident(name) = &self.peek().kind {
             let name = name.clone();
-            self.bump();
+            self.bump()?;
             Ok(name)
         } else {
             Err(self.expected_here(label))
@@ -138,7 +154,7 @@ impl<'a> Parser<'a> {
     fn expect_string(&mut self, label: &str) -> Result<String, ParseError> {
         if let TokenKind::String(s) = &self.peek().kind {
             let s = s.clone();
-            self.bump();
+            self.bump()?;
             Ok(s)
         } else {
             Err(self.expected_here(label))
@@ -147,7 +163,7 @@ impl<'a> Parser<'a> {
 
     fn expect_int(&mut self, label: &str) -> Result<u64, ParseError> {
         if let TokenKind::Int(n) = self.peek().kind {
-            self.bump();
+            self.bump()?;
             Ok(n)
         } else {
             Err(self.expected_here(label))
@@ -171,7 +187,7 @@ impl<'a> Parser<'a> {
     fn parse_module(&mut self) -> Result<Module, ParseError> {
         // Skip any stray top-level comments before the module header.
         while let TokenKind::Comment(_) = self.peek().kind {
-            self.bump();
+            self.bump()?;
         }
         self.expect(&TokenKind::At, "`@module`")?;
         let name_tok = self.peek().clone();
@@ -211,13 +227,13 @@ impl<'a> Parser<'a> {
             self.expect(&TokenKind::Colon, "`:` after parameter name")?;
             let ty = self.parse_type()?;
             // Optional `@LOC` calling-convention location suffix.
-            let location = if self.eat_kind(&TokenKind::At) {
+            let location = if self.eat_kind(&TokenKind::At)? {
                 Some(self.expect_ident("calling-convention location after `@`")?)
             } else {
                 None
             };
             out.push(Param { name, ty, location });
-            if !self.eat_kind(&TokenKind::Comma) {
+            if !self.eat_kind(&TokenKind::Comma)? {
                 break;
             }
             if self.peek().kind == TokenKind::RParen {
@@ -266,9 +282,9 @@ impl<'a> Parser<'a> {
     fn parse_byte_list(&mut self) -> Result<Vec<u8>, ParseError> {
         self.expect(&TokenKind::LBracket, "`[` to open byte list")?;
         // Moved out: each token is parsed once.
-        if let TokenKind::Bytes(bytes) = &mut self.tokens[self.pos].kind {
+        if let TokenKind::Bytes(bytes) = &mut self.tokens[0].kind {
             let out = std::mem::take(bytes);
-            self.pos += 1;
+            self.bump()?;
             self.expect(&TokenKind::RBracket, "`]` to close byte list")?;
             return Ok(out);
         }
@@ -286,7 +302,7 @@ impl<'a> Parser<'a> {
                     });
                 }
                 out.push(n as u8);
-                if !self.eat_kind(&TokenKind::Comma) {
+                if !self.eat_kind(&TokenKind::Comma)? {
                     break;
                 }
                 if self.peek().kind == TokenKind::RBracket {
@@ -333,7 +349,7 @@ impl<'a> Parser<'a> {
                     });
                 }
             }
-            if !self.eat_kind(&TokenKind::Comma) {
+            if !self.eat_kind(&TokenKind::Comma)? {
                 break;
             }
         }
@@ -361,7 +377,7 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::LBracket, "`[` after `#`")?;
         let mut out = Vec::new();
         if self.peek().kind == TokenKind::RBracket {
-            self.bump();
+            self.bump()?;
             return Ok(out);
         }
         loop {
@@ -376,7 +392,7 @@ impl<'a> Parser<'a> {
                 self.parse_attr_value()?
             };
             out.push(crate::ast::Attribute { key, value });
-            if !self.eat_kind(&TokenKind::Comma) {
+            if !self.eat_kind(&TokenKind::Comma)? {
                 break;
             }
             if self.peek().kind == TokenKind::RBracket {
@@ -395,12 +411,12 @@ impl<'a> Parser<'a> {
         match &tok.kind {
             TokenKind::String(s) => {
                 let s = s.clone();
-                self.bump();
+                self.bump()?;
                 Ok(crate::ast::AttrValue::String(s))
             }
             TokenKind::Int(n) => {
                 let n = *n;
-                self.bump();
+                self.bump()?;
                 Ok(crate::ast::AttrValue::Int(n))
             }
             TokenKind::LBracket => {
@@ -421,29 +437,29 @@ impl<'a> Parser<'a> {
         match &tok.kind {
             TokenKind::String(s) => {
                 let s = s.clone();
-                self.bump();
+                self.bump()?;
                 Ok(Value::String(s))
             }
             TokenKind::Int(n) => {
                 let n = *n;
-                self.bump();
+                self.bump()?;
                 Ok(Value::Int(n))
             }
             TokenKind::LBracket => {
-                self.bump();
+                self.bump()?;
                 let mut items = Vec::new();
-                if let TokenKind::Bytes(bytes) = &mut self.tokens[self.pos].kind {
+                if let TokenKind::Bytes(bytes) = &mut self.tokens[0].kind {
                     if bytes.len() >= Value::BYTES_MIN {
                         let bytes = std::mem::take(bytes);
-                        self.pos += 1;
+                        self.bump()?;
                         self.expect(&TokenKind::RBracket, "`]` to close list")?;
                         return Ok(Value::Bytes(bytes));
                     }
                     items = bytes.iter().map(|&b| Value::Int(b.into())).collect();
-                    self.pos += 1;
+                    self.bump()?;
                 } else if self.peek().kind != TokenKind::RBracket {
                     items.push(self.parse_value()?);
-                    while self.eat_kind(&TokenKind::Comma) {
+                    while self.eat_kind(&TokenKind::Comma)? {
                         if self.peek().kind == TokenKind::RBracket {
                             break;
                         }
@@ -454,7 +470,7 @@ impl<'a> Parser<'a> {
                 Ok(Value::List(items))
             }
             TokenKind::LBrace => {
-                self.bump();
+                self.bump()?;
                 let fields = self.parse_field_list()?;
                 self.expect(&TokenKind::RBrace, "`}` to close block")?;
                 Ok(Value::Block(fields))
@@ -471,7 +487,7 @@ impl<'a> Parser<'a> {
     fn parse_item(&mut self) -> Result<Item, ParseError> {
         match self.peek().kind.clone() {
             TokenKind::Comment(text) => {
-                self.bump();
+                self.bump()?;
                 Ok(Item::Comment(text))
             }
             TokenKind::At => self.parse_at_directive(),
@@ -515,7 +531,7 @@ impl<'a> Parser<'a> {
                 while !matches!(self.peek().kind, TokenKind::RBracket | TokenKind::Eof) {
                     let s = self.expect_string("a string literal")?;
                     strings.push(s);
-                    if !self.eat_kind(&TokenKind::Comma) {
+                    if !self.eat_kind(&TokenKind::Comma)? {
                         break;
                     }
                 }
@@ -531,7 +547,7 @@ impl<'a> Parser<'a> {
                 let mut entries: Vec<crate::ast::NoteEntry> = Vec::new();
                 while !matches!(self.peek().kind, TokenKind::RBracket | TokenKind::Eof) {
                     entries.push(self.parse_note_entry()?);
-                    if !self.eat_kind(&TokenKind::Comma) {
+                    if !self.eat_kind(&TokenKind::Comma)? {
                         break;
                     }
                 }
@@ -583,7 +599,7 @@ impl<'a> Parser<'a> {
                         case: case_num,
                         target,
                     });
-                    if !self.eat_kind(&TokenKind::Comma) {
+                    if !self.eat_kind(&TokenKind::Comma)? {
                         break;
                     }
                 }
@@ -646,7 +662,7 @@ impl<'a> Parser<'a> {
         // is written as a string.
         let name = if let TokenKind::String(name) = &self.peek().kind {
             let name = name.clone();
-            self.bump();
+            self.bump()?;
             name
         } else {
             self.expect_ident("function name")?
@@ -663,7 +679,7 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::RParen, "`)` after parameter list")?;
 
         // Optional `-> type` for the return type.
-        let return_type = if self.eat_kind(&TokenKind::Arrow) {
+        let return_type = if self.eat_kind(&TokenKind::Arrow)? {
             Some(self.parse_type()?)
         } else {
             None
@@ -715,7 +731,7 @@ impl<'a> Parser<'a> {
             if !is_let {
                 return Ok(out);
             }
-            self.bump(); // consume `let`
+            self.bump()?; // consume `let`
             // Accept a comma-separated list of `name: ty` entries
             // on one `let`. The emitter coalesces register-backed
             // locals onto a single line to reduce visual noise:
@@ -726,13 +742,13 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::Colon, "`:` after local variable name")?;
                 let ty = self.parse_type()?;
                 group.push((name, ty));
-                if !self.eat_kind(&TokenKind::Comma) {
+                if !self.eat_kind(&TokenKind::Comma)? {
                     break;
                 }
             }
             // Optional trailing `@reg` marker applies to every name
             // in the group.
-            let kind = if self.eat_kind(&TokenKind::At) {
+            let kind = if self.eat_kind(&TokenKind::At)? {
                 let marker = self.expect_ident("local-decl marker after `@`")?;
                 if marker != "reg" {
                     return Err(ParseError::Expected {
@@ -757,96 +773,8 @@ impl<'a> Parser<'a> {
     /// (or end of input). Does NOT consume the `}` — caller does.
     fn parse_stmt_list_until_rbrace(&mut self) -> Result<Vec<Stmt>, ParseError> {
         let mut body = Vec::new();
-        loop {
-            match self.peek().kind {
-                TokenKind::RBrace => break,
-                TokenKind::Eof => return Err(self.eof()),
-                _ => self.open_stmts.push(self.pos),
-            }
-            if let Some(stmt) = self.take_asm() {
-                body.push(stmt);
-                self.open_stmts.pop();
-                continue;
-            }
-            match self.peek().kind.clone() {
-                TokenKind::RBrace => break,
-                TokenKind::Eof => return Err(self.eof()),
-                TokenKind::Comment(text) => {
-                    self.bump();
-                    body.push(Stmt::Comment(text));
-                }
-                TokenKind::At => {
-                    self.bump();
-                    let dir_tok = self.peek().clone();
-                    let dir_name = self.expect_ident("statement directive name")?;
-                    let stmt = self.parse_stmt_at_directive(&dir_name, &dir_tok)?;
-                    body.push(stmt);
-                }
-                TokenKind::Ident(name) if name == "if" => {
-                    let stmt = self.parse_if_stmt()?;
-                    body.push(stmt);
-                }
-                TokenKind::Ident(name) if name == "ifblock" => {
-                    let stmt = self.parse_ifblock_stmt()?;
-                    body.push(stmt);
-                }
-                TokenKind::Ident(name) if name == "whileblock" => {
-                    let stmt = self.parse_whileblock_stmt()?;
-                    body.push(stmt);
-                }
-                TokenKind::Ident(name) if name == "do" => {
-                    let stmt = self.parse_do_while_stmt()?;
-                    body.push(stmt);
-                }
-                TokenKind::Ident(name) if name == "goto" => {
-                    let stmt = self.parse_goto_stmt()?;
-                    body.push(stmt);
-                }
-                TokenKind::Ident(name) if name == "return" => {
-                    let stmt = self.parse_return_stmt()?;
-                    body.push(stmt);
-                }
-                TokenKind::Ident(name) if name == "switch" => {
-                    let stmt = self.parse_switch_stmt()?;
-                    body.push(stmt);
-                }
-                TokenKind::Ident(name) if is_label_name(name.as_str()) => {
-                    // Disambiguate `label_HEX:` (a marker) from
-                    // `label_HEX = …` (a stmt whose lhs happens to
-                    // start with `label_`). Only consume as a label
-                    // when the next token is `:`.
-                    let next_kind = self.tokens.get(self.pos + 1).map(|t| t.kind.clone());
-                    if matches!(next_kind, Some(TokenKind::Colon)) {
-                        let stmt = self.parse_label_stmt()?;
-                        body.push(stmt);
-                    } else {
-                        let stmt = self.parse_call_or_move_stmt()?;
-                        body.push(stmt);
-                    }
-                }
-                // `$0D = A`: a 6502 store to an unnamed address.
-                TokenKind::Ident(_)
-                | TokenKind::LBracket
-                | TokenKind::LParen
-                | TokenKind::Dollar => {
-                    let stmt = self.parse_call_or_move_stmt()?;
-                    body.push(stmt);
-                }
-                // `"COREDLL@199"(…)`: a call target that isn't a name.
-                TokenKind::String(_) if self.next_is_lparen() => {
-                    let stmt = self.parse_call_stmt()?;
-                    body.push(stmt);
-                }
-                other => {
-                    return Err(ParseError::Expected {
-                        expected: "`@asm`, `// comment`, function call, or `}`".into(),
-                        got: describe(&other),
-                        line: self.peek().line,
-                        col: self.peek().col,
-                    });
-                }
-            }
-            self.open_stmts.pop();
+        while self.peek().kind != TokenKind::RBrace {
+            body.push(self.parse_stmt_list_one()?);
         }
         Ok(body)
     }
@@ -854,13 +782,7 @@ impl<'a> Parser<'a> {
     /// The error for running out of tokens, naming the statements that
     /// were still open.
     fn eof(&self) -> ParseError {
-        ParseError::UnexpectedEof(
-            self.open_stmts
-                .iter()
-                .filter_map(|&i| self.tokens.get(i))
-                .map(|t| (t.line, t.col))
-                .collect(),
-        )
+        ParseError::UnexpectedEof(self.open_stmts.clone())
     }
 
     /// Pick between call and assignment statement based on the
@@ -876,100 +798,71 @@ impl<'a> Parser<'a> {
     /// The discriminator is: skip past a leading delimited expression
     /// (anything starting with `[` or `(`) and look at the next token.
     /// If it's `(`, this is a call; otherwise a move.
-    /// Probe the token stream starting at the current `Ident` for
-    /// the `Ident (-> Ident)+ (` shape that thiscall lifting
-    /// produces (`this->f_2a4(…)`, `this->f_8->run(…)`, …).
-    /// Stops at any other token (including `=`, which would mean
-    /// a Move statement).
-    fn lookahead_is_method_call(&self) -> bool {
-        let mut i = self.pos + 1;
-        let mut saw_arrow_ident = false;
-        loop {
-            let arrow = self.tokens.get(i).map(|t| &t.kind);
-            if !matches!(arrow, Some(TokenKind::Arrow)) {
-                break;
-            }
-            i += 1;
-            if !matches!(
-                self.tokens.get(i).map(|t| &t.kind),
-                Some(TokenKind::Ident(_))
-            ) {
-                return false;
-            }
-            i += 1;
-            saw_arrow_ident = true;
-        }
-        if !saw_arrow_ident {
-            return false;
-        }
-        matches!(self.tokens.get(i).map(|t| &t.kind), Some(TokenKind::LParen))
-    }
-
     fn parse_call_or_move_stmt(&mut self) -> Result<Stmt, ParseError> {
-        // Statement begins with `Ident`. Direct call when the next
-        // token is `(`, or when a `Ident -> Ident (` chain (a C++
-        // method call lifted from thiscall) follows. Otherwise an
-        // assignment.
+        // Direct call, or a chain like `this->f_8->run()`.
         if matches!(self.peek().kind, TokenKind::Ident(_)) {
-            let next = self.tokens.get(self.pos + 1).map(|t| &t.kind);
-            if matches!(next, Some(TokenKind::LParen)) {
+            let mut i = 1;
+            while self.ahead(i)?.kind == TokenKind::Arrow
+                && matches!(self.ahead(i + 1)?.kind, TokenKind::Ident(_))
+            {
+                i += 2;
+            }
+            if self.ahead(i)?.kind == TokenKind::LParen {
                 return self.parse_call_stmt();
             }
-            // `obj->method(…)` shape: probe several `Arrow Ident`
-            // pairs (e.g., `this->f_8->run()`).
-            if self.lookahead_is_method_call() {
-                return self.parse_call_stmt();
-            }
-            return self.parse_move_stmt();
-        }
-        // Statement begins with `[` or `(`. Find the matching close
-        // delimiter; if the token right after is `(`, the leading
-        // bracketed expression names the call target. Otherwise this
-        // is a move whose destination is the bracketed expression.
-        let close_idx = self.find_matching_close(self.pos);
-        if let Some(close) = close_idx
-            && matches!(
-                self.tokens.get(close + 1).map(|t| &t.kind),
-                Some(TokenKind::LParen)
-            )
+        } else if let Some(close) = self.find_matching_close()?
+            && self.ahead(close + 1)?.kind == TokenKind::LParen
         {
             return self.parse_call_stmt();
         }
         self.parse_move_stmt()
     }
 
-    /// Walk tokens starting at the `[` or `(` at `open_idx` and return
-    /// the index of the matching close delimiter. Returns `None` if
-    /// the open is missing or the delimiters are unbalanced.
-    fn find_matching_close(&self, open_idx: usize) -> Option<usize> {
-        let open_kind = match self.tokens.get(open_idx).map(|t| &t.kind)? {
-            TokenKind::LParen => TokenKind::LParen,
-            TokenKind::LBracket => TokenKind::LBracket,
-            _ => return None,
-        };
-        let close_kind = match open_kind {
+    /// Offset of the matching close delimiter, or `None` if the open
+    /// is missing or the delimiters are unbalanced.
+    fn find_matching_close(&mut self) -> Result<Option<usize>, LexError> {
+        let close_kind = match self.peek().kind {
             TokenKind::LParen => TokenKind::RParen,
             TokenKind::LBracket => TokenKind::RBracket,
-            _ => unreachable!(),
+            _ => return Ok(None),
         };
         let mut depth = 0i32;
-        let mut i = open_idx;
-        while i < self.tokens.len() {
-            match &self.tokens[i].kind {
+        let mut i = 0;
+        loop {
+            match &self.ahead(i)?.kind {
                 TokenKind::LParen | TokenKind::LBracket => depth += 1,
                 k if *k == close_kind => {
                     depth -= 1;
                     if depth == 0 {
-                        return Some(i);
+                        return Ok(Some(i));
                     }
                 }
                 TokenKind::RParen | TokenKind::RBracket => depth -= 1,
-                TokenKind::Eof | TokenKind::RBrace => return None,
+                TokenKind::Eof | TokenKind::RBrace => return Ok(None),
                 _ => {}
             }
             i += 1;
         }
-        None
+    }
+
+    /// Is the bracketed expression at this offset a byte list, rather
+    /// than a memory operand such as `[ebp+8]` or `[1C201030h]`?
+    fn is_byte_list_block(&mut self, start: usize) -> Result<bool, LexError> {
+        let mut i = start + 1;
+        if matches!(
+            self.ahead(i)?.kind,
+            TokenKind::RBracket | TokenKind::Bytes(_)
+        ) {
+            return Ok(true);
+        }
+        while matches!(self.ahead(i)?.kind, TokenKind::Int(_)) {
+            match self.ahead(i + 1)?.kind {
+                TokenKind::Comma => i += 2,
+                TokenKind::RBracket => return Ok(true),
+                _ => return Ok(false),
+            }
+        }
+        Ok(false)
     }
 
     /// Parse `<dst> = <src> [bytes]`. Both sides are raw source
@@ -1001,15 +894,15 @@ impl<'a> Parser<'a> {
         let mut depth = 0i32;
         let mut last_eq_idx: Option<usize> = None;
         let mut byte_list_idx: Option<usize> = None;
-        let mut probe = self.pos;
-        while probe < self.tokens.len() {
-            let tok = &self.tokens[probe];
+        let mut probe = 0;
+        loop {
+            let tok = self.ahead(probe)?;
             if tok.line != stmt_line {
                 break;
             }
             match &tok.kind {
                 TokenKind::LBracket if depth == 0 => {
-                    if is_byte_list_block(&self.tokens, probe) {
+                    if self.is_byte_list_block(probe)? {
                         byte_list_idx = Some(probe);
                     }
                     depth += 1;
@@ -1053,8 +946,8 @@ impl<'a> Parser<'a> {
         let (src, bytes) = if let Some(btok) = bytes_tok {
             let src = self.src[last_eq_tok.end..btok.start].trim().to_string();
             // Advance to the byte list and parse it.
-            while self.pos < self.tokens.len() && self.peek().start < btok.start {
-                self.bump();
+            while self.peek().start < btok.start {
+                self.bump()?;
             }
             let bytes = self.parse_byte_list()?;
             (src, bytes)
@@ -1062,7 +955,7 @@ impl<'a> Parser<'a> {
             // src runs from `=` to end-of-line (the last token
             // on this line that isn't a Comment/Eof/RBrace).
             let mut last_tok_end = last_eq_tok.end;
-            while self.pos < self.tokens.len() {
+            loop {
                 let tok = self.peek();
                 if tok.line != stmt_line
                     || matches!(
@@ -1073,7 +966,7 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 last_tok_end = tok.end;
-                self.bump();
+                self.bump()?;
             }
             let src = self.src[last_eq_tok.end..last_tok_end].trim().to_string();
             (src, Vec::new())
@@ -1094,14 +987,6 @@ impl<'a> Parser<'a> {
             });
         }
         Ok(Stmt::Move { dst, src, bytes })
-    }
-
-    /// Whether the token after the current one is `(`.
-    fn next_is_lparen(&self) -> bool {
-        matches!(
-            self.tokens.get(self.pos + 1).map(|t| &t.kind),
-            Some(TokenKind::LParen)
-        )
     }
 
     /// Parse a function-call statement:
@@ -1132,21 +1017,21 @@ impl<'a> Parser<'a> {
         // A quoted target: an import by ordinal (`COREDLL@199`), a C++
         // mangled name (`?f@@YAXXZ`), or any text that isn't a name.
         if let TokenKind::String(name) = &tok.kind {
-            self.bump();
+            self.bump()?;
             return Ok(name.clone());
         }
         if let TokenKind::Ident(n) = &tok.kind {
             let start = tok.start;
             let mut name = n.clone();
-            self.bump();
+            self.bump()?;
             // Consume any `-> Ident` chain (C++ method-call form
             // surfaced by thiscall lifting). Capture the raw text
             // so `this->f_2a4` survives intact as the call target.
             while matches!(self.peek().kind, TokenKind::Arrow) {
-                self.bump();
+                self.bump()?;
                 if let TokenKind::Ident(_) = &self.peek().kind {
                     let end = self.peek().end;
-                    self.bump();
+                    self.bump()?;
                     name = self.src[start..end].to_string();
                 } else {
                     break;
@@ -1156,11 +1041,11 @@ impl<'a> Parser<'a> {
         }
         if matches!(tok.kind, TokenKind::LBracket) {
             let start = tok.start;
-            let close = self.find_matching_close(self.pos).ok_or(self.eof())?;
+            let close = self.find_matching_close()?.ok_or_else(|| self.eof())?;
             let end = self.tokens[close].end;
             let text = self.src[start..end].to_string();
-            while self.pos < self.tokens.len() && self.pos <= close {
-                self.bump();
+            for _ in 0..=close {
+                self.bump()?;
             }
             return Ok(text);
         }
@@ -1168,12 +1053,12 @@ impl<'a> Parser<'a> {
         // indirect call through a register known to hold a constant.
         // The parentheses are the emitter's, so they aren't kept.
         if matches!(tok.kind, TokenKind::LParen) {
-            let close = self.find_matching_close(self.pos).ok_or(self.eof())?;
+            let close = self.find_matching_close()?.ok_or_else(|| self.eof())?;
             let inner = self.src[tok.end..self.tokens[close].start]
                 .trim()
                 .to_string();
-            while self.pos < self.tokens.len() && self.pos <= close {
-                self.bump();
+            for _ in 0..=close {
+                self.bump()?;
             }
             return Ok(inner);
         }
@@ -1208,13 +1093,9 @@ impl<'a> Parser<'a> {
         // list AND on the same line as the call — otherwise
         // it's the dst of a stx-style Move on the next line
         // (e.g. `[r6 + 0x60] = r8`).
-        let call_line = self
-            .tokens
-            .get(self.pos.saturating_sub(1))
-            .map_or(0, |t| t.line);
         let bytes = if self.peek().kind == TokenKind::LBracket
-            && self.peek().line == call_line
-            && is_byte_list_block(&self.tokens, self.pos)
+            && self.peek().line == self.previous_line
+            && self.is_byte_list_block(0)?
         {
             self.parse_byte_list()?
         } else {
@@ -1250,12 +1131,12 @@ impl<'a> Parser<'a> {
                 TokenKind::LParen | TokenKind::LBracket => {
                     depth += 1;
                     seg_token_count += 1;
-                    self.bump();
+                    self.bump()?;
                 }
                 TokenKind::RParen | TokenKind::RBracket if depth > 0 => {
                     depth -= 1;
                     seg_token_count += 1;
-                    self.bump();
+                    self.bump()?;
                 }
                 TokenKind::RParen => {
                     let seg_end = tok.start;
@@ -1277,7 +1158,7 @@ impl<'a> Parser<'a> {
                         seg_string.as_deref(),
                         seg_token_count,
                     );
-                    self.bump();
+                    self.bump()?;
                     seg_start = self.peek().start;
                     seg_string = None;
                     seg_token_count = 0;
@@ -1292,12 +1173,12 @@ impl<'a> Parser<'a> {
                         seg_string = None;
                     }
                     seg_token_count += 1;
-                    self.bump();
+                    self.bump()?;
                 }
                 _ => {
                     seg_string = None;
                     seg_token_count += 1;
-                    self.bump();
+                    self.bump()?;
                 }
             }
         }
@@ -1340,7 +1221,7 @@ impl<'a> Parser<'a> {
     ///   arm is `then_body`. The body switches into arms mode the
     ///   moment a `@then` directive is encountered.
     fn parse_if_stmt(&mut self) -> Result<Stmt, ParseError> {
-        self.bump(); // consume `if`
+        self.bump()?; // consume `if`
         self.expect(&TokenKind::LParen, "`(` after `if`")?;
         let cond_text = self.parse_paren_inner()?;
         self.expect(&TokenKind::RParen, "`)` to close `if` condition")?;
@@ -1366,7 +1247,7 @@ impl<'a> Parser<'a> {
         let else_body = if else_body_in_braces.is_some() {
             else_body_in_braces
         } else if matches!(&self.peek().kind, TokenKind::Ident(n) if n == "else") {
-            self.bump(); // consume `else`
+            self.bump()?; // consume `else`
             self.expect(&TokenKind::LBrace, "`{` after `else`")?;
             let stmts = self.parse_stmt_list_until_rbrace()?;
             self.expect(&TokenKind::RBrace, "`}` to close `else` body")?;
@@ -1399,7 +1280,7 @@ impl<'a> Parser<'a> {
     /// [`Stmt::ReturnExpr`] carrying the literal source text so the
     /// expression survives the round-trip verbatim.
     fn parse_return_stmt(&mut self) -> Result<Stmt, ParseError> {
-        self.bump(); // consume `return`
+        self.bump()?; // consume `return`
         let value_text = if self.peek().kind == TokenKind::Semicolon {
             String::new()
         } else {
@@ -1428,7 +1309,7 @@ impl<'a> Parser<'a> {
 
     /// Parse the tail of an `if (cond) goto label_HEX [#[…]] ;`.
     fn parse_if_goto_tail(&mut self, cond_text: String) -> Result<Stmt, ParseError> {
-        self.bump(); // consume `goto`
+        self.bump()?; // consume `goto`
         let label_tok = self.peek().clone();
         let label_name = self.expect_ident("label name (e.g. `label_1234`)")?;
         let Some(target_addr) = parse_label_addr(&label_name) else {
@@ -1497,7 +1378,7 @@ impl<'a> Parser<'a> {
     #[allow(clippy::too_many_lines)]
     fn parse_switch_stmt(&mut self) -> Result<Stmt, ParseError> {
         let switch_tok = self.peek().clone();
-        self.bump(); // `switch`
+        self.bump()?; // `switch`
         self.expect(&TokenKind::LParen, "`(` after `switch`")?;
         let selector = self.parse_paren_inner()?;
         self.expect(&TokenKind::RParen, "`)` to close `switch` selector")?;
@@ -1612,7 +1493,7 @@ impl<'a> Parser<'a> {
 
     /// Parse a top-level `goto label_HEX; [bytes]` statement.
     fn parse_goto_stmt(&mut self) -> Result<Stmt, ParseError> {
-        self.bump(); // consume `goto`
+        self.bump()?; // consume `goto`
         let label_tok = self.peek().clone();
         let label_name = self.expect_ident("label name (e.g. `label_1234`)")?;
         let Some(target_addr) = parse_label_addr(&label_name) else {
@@ -1659,7 +1540,7 @@ impl<'a> Parser<'a> {
     /// `return` keyword.
     fn parse_if_return_tail(&mut self, cond_text: String) -> Result<Stmt, ParseError> {
         let anchor_tok = self.peek().clone();
-        self.bump(); // consume `return`
+        self.bump()?; // consume `return`
         // Optional value expression — anything up to the `;` or `#[…]` attrs.
         let value_text = if matches!(self.peek().kind, TokenKind::Semicolon | TokenKind::Hash) {
             String::new()
@@ -1691,7 +1572,7 @@ impl<'a> Parser<'a> {
                 TokenKind::Semicolon | TokenKind::Hash => break,
                 TokenKind::Eof => return Err(self.eof()),
                 _ => {
-                    self.bump();
+                    self.bump()?;
                 }
             }
         }
@@ -1711,7 +1592,7 @@ impl<'a> Parser<'a> {
                 TokenKind::Semicolon => break,
                 TokenKind::Eof => return Err(self.eof()),
                 _ => {
-                    self.bump();
+                    self.bump()?;
                 }
             }
         }
@@ -1742,24 +1623,21 @@ impl<'a> Parser<'a> {
         let mut else_body: Option<Vec<Stmt>> = None;
         loop {
             // Probe for `@then` / `@else` directives.
-            if self.peek().kind == TokenKind::At {
-                let next_ident = self.tokens.get(self.pos + 1).cloned();
-                if let Some(tok) = &next_ident
-                    && let TokenKind::Ident(name) = &tok.kind
-                    && (name == "then" || name == "else")
-                {
-                    self.bump(); // `@`
-                    let arm_name = self.expect_ident("`then` or `else`")?;
-                    self.expect(&TokenKind::LBrace, "`{` to open `@then` / `@else` arm")?;
-                    let arm = self.parse_stmt_list_until_rbrace()?;
-                    self.expect(&TokenKind::RBrace, "`}` to close arm")?;
-                    match arm_name.as_str() {
-                        "then" => then_body = Some(arm),
-                        "else" => else_body = Some(arm),
-                        _ => unreachable!(),
-                    }
-                    continue;
+            if self.peek().kind == TokenKind::At
+                && let TokenKind::Ident(name) = &self.ahead(1)?.kind
+                && (name == "then" || name == "else")
+            {
+                self.bump()?; // `@`
+                let arm_name = self.expect_ident("`then` or `else`")?;
+                self.expect(&TokenKind::LBrace, "`{` to open `@then` / `@else` arm")?;
+                let arm = self.parse_stmt_list_until_rbrace()?;
+                self.expect(&TokenKind::RBrace, "`}` to close arm")?;
+                match arm_name.as_str() {
+                    "then" => then_body = Some(arm),
+                    "else" => else_body = Some(arm),
+                    _ => unreachable!(),
                 }
+                continue;
             }
             if self.peek().kind == TokenKind::RBrace {
                 break;
@@ -1774,31 +1652,29 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parse exactly one statement. Wrapper around the loop body of
-    /// `parse_stmt_list_until_rbrace` so we can reuse the dispatch
-    /// logic in `parse_if_body_with_optional_arms`.
+    /// Parse one statement, recording its location for EOF diagnostics
+    /// before dropping its tokens.
     fn parse_stmt_list_one(&mut self) -> Result<Stmt, ParseError> {
         if self.peek().kind == TokenKind::Eof {
             return Err(self.eof());
         }
-        self.open_stmts.push(self.pos);
+        self.open_stmts.push((self.peek().line, self.peek().col));
         let stmt = self.parse_stmt_list_one_inner()?;
         self.open_stmts.pop();
         Ok(stmt)
     }
 
     fn parse_stmt_list_one_inner(&mut self) -> Result<Stmt, ParseError> {
-        if let Some(stmt) = self.take_asm() {
+        if let Some(stmt) = self.take_asm()? {
             return Ok(stmt);
         }
         match self.peek().kind.clone() {
-            TokenKind::Eof => Err(self.eof()),
             TokenKind::Comment(text) => {
-                self.bump();
+                self.bump()?;
                 Ok(Stmt::Comment(text))
             }
             TokenKind::At => {
-                self.bump();
+                self.bump()?;
                 let dir_tok = self.peek().clone();
                 let dir_name = self.expect_ident("statement directive name")?;
                 self.parse_stmt_at_directive(&dir_name, &dir_tok)
@@ -1809,9 +1685,9 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(name) if name == "do" => self.parse_do_while_stmt(),
             TokenKind::Ident(name) if name == "goto" => self.parse_goto_stmt(),
             TokenKind::Ident(name) if name == "return" => self.parse_return_stmt(),
+            TokenKind::Ident(name) if name == "switch" => self.parse_switch_stmt(),
             TokenKind::Ident(name) if is_label_name(name.as_str()) => {
-                let next_kind = self.tokens.get(self.pos + 1).map(|t| t.kind.clone());
-                if matches!(next_kind, Some(TokenKind::Colon)) {
+                if self.ahead(1)?.kind == TokenKind::Colon {
                     self.parse_label_stmt()
                 } else {
                     self.parse_call_or_move_stmt()
@@ -1820,7 +1696,9 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(_) | TokenKind::LBracket | TokenKind::LParen | TokenKind::Dollar => {
                 self.parse_call_or_move_stmt()
             }
-            TokenKind::String(_) if self.next_is_lparen() => self.parse_call_stmt(),
+            TokenKind::String(_) if self.ahead(1)?.kind == TokenKind::LParen => {
+                self.parse_call_stmt()
+            }
             other => Err(ParseError::Expected {
                 expected: "`@asm`, `// comment`, function call, or `}`".into(),
                 got: describe(&other),
@@ -1833,9 +1711,9 @@ impl<'a> Parser<'a> {
     /// Parse `do [entry=[bytes]] { body } while (cond) [bytes]`.
     /// The `do` ident has not been consumed yet.
     fn parse_do_while_stmt(&mut self) -> Result<Stmt, ParseError> {
-        self.bump(); // consume `do`
+        self.bump()?; // consume `do`
         let entry_jmp_bytes = if matches!(&self.peek().kind, TokenKind::Ident(n) if n == "entry") {
-            self.bump(); // consume `entry`
+            self.bump()?; // consume `entry`
             self.expect(&TokenKind::Eq, "`=` after `entry`")?;
             Some(self.parse_byte_list()?)
         } else {
@@ -1861,7 +1739,7 @@ impl<'a> Parser<'a> {
                 col: while_tok.col,
             });
         }
-        self.bump(); // consume `while`
+        self.bump()?; // consume `while`
         self.expect(&TokenKind::LParen, "`(` after `while`")?;
         let cond_text = self.parse_paren_inner()?;
         self.expect(&TokenKind::RParen, "`)` to close `while` condition")?;
@@ -1882,7 +1760,7 @@ impl<'a> Parser<'a> {
     /// `Stmt::IfBranch`) because BPF needs a tail-jmp byte slot
     /// for the unconditional jump that skips the `else` arm.
     fn parse_ifblock_stmt(&mut self) -> Result<Stmt, ParseError> {
-        self.bump(); // consume `ifblock`
+        self.bump()?; // consume `ifblock`
         self.expect(&TokenKind::LParen, "`(` after `ifblock`")?;
         let cond_text = self.parse_paren_inner()?;
         self.expect(&TokenKind::RParen, "`)` to close `ifblock` condition")?;
@@ -1892,9 +1770,9 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::RBrace, "`}` to close `ifblock` body")?;
         let (then_tail_jmp, else_body) = if matches!(&self.peek().kind, TokenKind::Ident(n) if n == "else")
         {
-            self.bump(); // consume `else`
+            self.bump()?; // consume `else`
             let tail = if matches!(&self.peek().kind, TokenKind::Ident(n) if n == "tail") {
-                self.bump(); // consume `tail`
+                self.bump()?; // consume `tail`
                 self.expect(&TokenKind::Eq, "`=` after `tail`")?;
                 self.parse_byte_list()?
             } else {
@@ -1918,7 +1796,7 @@ impl<'a> Parser<'a> {
 
     /// Parse `whileblock (<cond>) entry=[<bytes>] tail=[<bytes>] { <body> }`.
     fn parse_whileblock_stmt(&mut self) -> Result<Stmt, ParseError> {
-        self.bump(); // consume `whileblock`
+        self.bump()?; // consume `whileblock`
         self.expect(&TokenKind::LParen, "`(` after `whileblock`")?;
         let cond_text = self.parse_paren_inner()?;
         self.expect(&TokenKind::RParen, "`)` to close `whileblock` condition")?;
@@ -1945,7 +1823,7 @@ impl<'a> Parser<'a> {
         if let TokenKind::Ident(name) = &tok.kind
             && name == kw
         {
-            self.bump();
+            self.bump()?;
             return Ok(());
         }
         Err(ParseError::Expected {
@@ -1969,7 +1847,7 @@ impl<'a> Parser<'a> {
         // escapes (e.g. for x86 printf-style args) survive.
         if let TokenKind::String(s) = &self.peek().kind {
             let s = s.clone();
-            self.bump();
+            self.bump()?;
             if self.peek().kind == TokenKind::RParen {
                 return Ok(s);
             }
@@ -1981,11 +1859,11 @@ impl<'a> Parser<'a> {
             match &tok.kind {
                 TokenKind::LParen | TokenKind::LBracket => {
                     depth += 1;
-                    self.bump();
+                    self.bump()?;
                 }
                 TokenKind::RParen | TokenKind::RBracket if depth > 0 => {
                     depth -= 1;
-                    self.bump();
+                    self.bump()?;
                 }
                 TokenKind::RParen => {
                     let end_pos = tok.start;
@@ -1993,7 +1871,7 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Eof => return Err(self.eof()),
                 _ => {
-                    self.bump();
+                    self.bump()?;
                 }
             }
         }
@@ -2011,7 +1889,7 @@ impl<'a> Parser<'a> {
             "asm" => {
                 self.expect(&TokenKind::LParen, "`(` after `@asm`")?;
                 let text = self.expect_string("asm string")?;
-                let bytes = if self.eat_kind(&TokenKind::Comma) {
+                let bytes = if self.eat_kind(&TokenKind::Comma)? {
                     self.parse_byte_list()?
                 } else {
                     Vec::new()
@@ -2035,7 +1913,7 @@ impl<'a> Parser<'a> {
                 //   "kind", [bytes]              — legacy byte form
                 //   "kind", saves: [...], …      — structured form with params
                 if self.peek().kind == TokenKind::RParen {
-                    self.bump();
+                    self.bump()?;
                     let params = crate::ast::PrologueParams::default();
                     let bytes = encode_prologue_bytes(&kind, &params, self.bits);
                     return Ok(Stmt::Prologue {
@@ -2068,7 +1946,7 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::LParen, "`(` after `@epilogue`")?;
                 let kind = self.expect_string("epilogue kind string")?;
                 if self.peek().kind == TokenKind::RParen {
-                    self.bump();
+                    self.bump()?;
                     let params = crate::ast::EpilogueParams::default();
                     let bytes = encode_epilogue_bytes(&params, self.bits);
                     return Ok(Stmt::Epilogue {
@@ -2243,7 +2121,7 @@ impl<'a> Parser<'a> {
         // Optional `entry_jmp=[bytes],` prefix.
         let entry_jmp_bytes = if matches!(&self.peek().kind, TokenKind::Ident(name) if name == "entry_jmp")
         {
-            self.bump();
+            self.bump()?;
             self.expect(&TokenKind::Eq, "`=` after `entry_jmp`")?;
             let bytes = self.parse_byte_list()?;
             self.expect(&TokenKind::Comma, "`,` after `entry_jmp` bytes")?;
@@ -2284,15 +2162,15 @@ impl<'a> Parser<'a> {
         loop {
             match self.peek().kind.clone() {
                 TokenKind::RBrace => {
-                    self.bump();
+                    self.bump()?;
                     break;
                 }
                 TokenKind::Eof => return Err(self.eof()),
                 TokenKind::Comment(_) => {
-                    self.bump(); // tolerate comments between arms; they're not retained
+                    self.bump()?; // tolerate comments between arms; they're not retained
                 }
                 TokenKind::At => {
-                    self.bump();
+                    self.bump()?;
                     let arm_tok = self.peek().clone();
                     let arm_name = self.expect_ident("`then` or `else` after `@`")?;
                     match arm_name.as_str() {
@@ -2362,11 +2240,6 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Does the `[…]` block opening at `tokens[lbracket_idx]` look
-/// like a byte list (a flat run of `Int`s separated by `,` and
-/// terminated by `]`)? Used by `parse_move_stmt` to distinguish
-/// the trailing byte list from operand-side memory expressions
-/// like `[ebp+8]` or `[1C201030h]`.
 /// Recognise a compound-assignment operator sitting
 /// immediately before the `Eq` token at `eq_idx`. Returns
 /// `Some((first_op_token_idx, total_op_token_count))` when
@@ -2377,7 +2250,7 @@ impl<'a> Parser<'a> {
 /// `^=`): one operator token then `Eq`.
 /// Three-char ops (`<<=`, `>>=`): two same-kind operator
 /// tokens then `Eq`.
-fn detect_compound_op(tokens: &[Token], eq_idx: usize) -> Option<(usize, usize)> {
+fn detect_compound_op(tokens: &VecDeque<Token>, eq_idx: usize) -> Option<(usize, usize)> {
     if eq_idx == 0 {
         return None;
     }
@@ -2412,34 +2285,6 @@ fn detect_compound_op(tokens: &[Token], eq_idx: usize) -> Option<(usize, usize)>
         return Some((eq_idx - 1, 2));
     }
     None
-}
-
-fn is_byte_list_block(tokens: &[Token], lbracket_idx: usize) -> bool {
-    if !matches!(
-        tokens.get(lbracket_idx).map(|t| &t.kind),
-        Some(TokenKind::LBracket)
-    ) {
-        return false;
-    }
-    let mut i = lbracket_idx + 1;
-    // `[]` is a valid empty byte list.
-    if matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::RBracket)) {
-        return true;
-    }
-    if matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::Bytes(_))) {
-        return true;
-    }
-    loop {
-        match tokens.get(i).map(|t| &t.kind) {
-            Some(TokenKind::Int(_)) => i += 1,
-            _ => return false,
-        }
-        match tokens.get(i).map(|t| &t.kind) {
-            Some(TokenKind::Comma) => i += 1,
-            Some(TokenKind::RBracket) => return true,
-            _ => return false,
-        }
-    }
 }
 
 /// Add a derived `head_bytes` attribute when the IfBranch needs one
@@ -2576,7 +2421,7 @@ impl Parser<'_> {
                     // encoding (`mov ebp, esp` as `0x89 0xe5`)
                     // instead of the default MSVC RM form
                     // (`0x8b 0xec`).
-                    if self.eat_kind(&TokenKind::Eq) {
+                    if self.eat_kind(&TokenKind::Eq)? {
                         let marker_tok = self.peek().clone();
                         let marker = self.expect_ident("`alt` after `frame=`")?;
                         if marker != "alt" {
@@ -2607,7 +2452,7 @@ impl Parser<'_> {
                 }
             }
             if self.peek().kind == TokenKind::Comma {
-                self.bump();
+                self.bump()?;
             }
         }
         Ok(p)
@@ -2652,7 +2497,7 @@ impl Parser<'_> {
                 }
             }
             if self.peek().kind == TokenKind::Comma {
-                self.bump();
+                self.bump()?;
             }
         }
         Ok(e)
@@ -2665,7 +2510,7 @@ impl Parser<'_> {
             loop {
                 let name = self.expect_ident("register name")?;
                 out.push(name);
-                if !self.eat_kind(&TokenKind::Comma) {
+                if !self.eat_kind(&TokenKind::Comma)? {
                     break;
                 }
                 if self.peek().kind == TokenKind::RBracket {
@@ -3111,6 +2956,37 @@ fn f() {
             }
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+
+    #[test]
+    fn token_window_only_keeps_lookahead() {
+        let body = "  obj->f->run(x) [1, 2]\n  [r6 + 0x60] = r8 [3, 4]\n  @asm(\"nop\", [0x90])\n";
+        let src = format!("@module {{}}\nfn f() {{\n{}}}", body.repeat(1024));
+        let mut p = Parser::new(&src).unwrap();
+        let ast = p.parse_file().unwrap();
+        let Item::Function(f) = &ast.items[0] else {
+            panic!()
+        };
+        assert_eq!(f.body.len(), 3072);
+        assert!(matches!(&f.body[0], Stmt::Call { name, .. } if name == "obj->f->run"));
+        assert!(matches!(&f.body[1], Stmt::Move { dst, .. } if dst == "[r6 + 0x60]"));
+        assert_eq!(f.body[2], Stmt::asm("nop", vec![0x90]));
+        assert_eq!(p.tokens.len(), 1);
+        assert_eq!(p.peek().kind, TokenKind::Eof);
+        assert!(p.tokens.capacity() < 64);
+    }
+
+    #[test]
+    fn lex_errors_in_lookahead_keep_their_location() {
+        let err = parse("@module {}\nfn f() {\n  [r0 + ?](arg)\n}").unwrap_err();
+        assert!(matches!(
+            err,
+            ParseError::Lex(LexError::UnexpectedChar {
+                ch: '?',
+                line: 3,
+                col: 9
+            })
+        ));
     }
 
     #[test]

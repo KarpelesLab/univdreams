@@ -101,12 +101,12 @@ pub enum TokenKind {
     Comment(String),
     /// The inside of a byte list: two or more integers of at most
     /// `0xff`, separated by `,`, between a `[` and its `]` (both kept
-    /// as their own tokens). Only [`tokenize_compact`] makes these: a
+    /// as their own tokens). Only [`CompactLexer`] makes these: a
     /// large image's source holds millions of such integers, and one
     /// token each would cost far more memory than the text.
     Bytes(Vec<u8>),
     /// A whole `@asm("text", [bytes])` statement: its text (unescaped)
-    /// and bytes. Only [`tokenize_compact`] makes these, for the same
+    /// and bytes. Only [`CompactLexer`] makes these, for the same
     /// reason as [`TokenKind::Bytes`]: a disassembled image is millions
     /// of them, nine tokens each otherwise.
     Asm(Box<(String, Vec<u8>)>),
@@ -161,87 +161,56 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
     }
 }
 
-/// [`tokenize`], with the inside of each `[…]` that holds only two or
-/// more byte-sized integers (and an optional trailing `,`) as one
-/// [`TokenKind::Bytes`] token, and each `@asm("text", [bytes])` as one
-/// [`TokenKind::Asm`].
-pub fn tokenize_compact(input: &str) -> Result<Vec<Token>, LexError> {
-    let mut lexer = Lexer::new(input);
-    let mut out = Vec::new();
-    // After a `[`: the lexer there, to lex the list again as plain
-    // tokens if it doesn't fold (keeping its tokens meanwhile would
-    // cost what folding saves); how many tokens it has had; the first
-    // one and where the last ended; its bytes.
-    let mut run: Option<Lexer> = None;
-    let mut run_len = 0usize;
-    let mut first: Option<Token> = None;
-    let mut run_end = 0usize;
-    let mut bytes: Vec<u8> = Vec::new();
-    loop {
-        let tok = lexer.next_token()?;
-        if let Some(at) = run.take() {
-            // Ints and commas alternate: an even count expects an int.
-            let expects_int = run_len.is_multiple_of(2);
-            let more = match &tok.kind {
-                TokenKind::Int(n) if expects_int && *n <= 0xff => {
-                    bytes.push(*n as u8);
-                    true
-                }
-                TokenKind::Comma => !expects_int,
-                _ => false,
-            };
-            if more {
-                if first.is_none() {
-                    first = Some(tok.clone());
-                }
-                run_len += 1;
-                run_end = tok.end;
-                run = Some(at);
-                continue;
-            }
-            let fold = tok.kind == TokenKind::RBracket && bytes.len() >= 2;
-            let first = first.take();
-            if fold && let Some(first) = first {
-                out.push(Token {
-                    kind: TokenKind::Bytes(std::mem::take(&mut bytes)),
-                    end: run_end,
-                    ..first
-                });
-            } else {
-                // Lex the list again token by token, then what ended it.
-                bytes.clear();
-                lexer = at;
-                for _ in 0..run_len {
-                    out.push(lexer.next_token()?);
-                }
-                run_len = 0;
-                continue;
-            }
-            run_len = 0;
+/// A token at a time, folding byte lists and pinned assembly so even
+/// a single very long list only requires one byte per element.
+pub(super) struct CompactLexer<'a> {
+    lexer: Lexer<'a>,
+    after_bracket: bool,
+}
+
+impl<'a> CompactLexer<'a> {
+    pub(super) fn new(input: &'a str) -> Self {
+        Self {
+            lexer: Lexer::new(input),
+            after_bracket: false,
         }
-        if tok.kind == TokenKind::At
-            && let Some((asm, end, rest)) = pinned_asm(&lexer)
+    }
+
+    pub(super) fn next_token(&mut self) -> Result<Token, LexError> {
+        if std::mem::take(&mut self.after_bracket)
+            && let Some((bytes, rest)) = self
+                .lexer
+                .byte_list()
+                .or_else(|| self.lexer.slow_byte_list())
         {
-            out.push(Token {
+            self.lexer = rest;
+            return Ok(bytes);
+        }
+        let tok = self.lexer.next_token()?;
+        if tok.kind == TokenKind::At
+            && let Some((asm, end, rest)) = pinned_asm(&self.lexer)
+        {
+            self.lexer = rest;
+            return Ok(Token {
                 kind: TokenKind::Asm(Box::new(asm)),
                 end,
                 ..tok
             });
-            lexer = rest;
-            continue;
         }
-        let kind_is_eof = tok.kind == TokenKind::Eof;
-        if tok.kind == TokenKind::LBracket {
-            if let Some((bytes, rest)) = lexer.byte_list() {
-                out.push(tok);
-                out.push(bytes);
-                lexer = rest;
-                continue;
-            }
-            run = Some(lexer.clone());
-        }
+        self.after_bracket = tok.kind == TokenKind::LBracket;
+        Ok(tok)
+    }
+}
+
+#[cfg(test)]
+fn tokenize_compact(input: &str) -> Result<Vec<Token>, LexError> {
+    let mut lexer = CompactLexer::new(input);
+    let mut out = Vec::new();
+    loop {
+        let tok = lexer.next_token()?;
+        let is_eof = tok.kind == TokenKind::Eof;
         out.push(tok);
-        if kind_is_eof {
+        if is_eof {
             return Ok(out);
         }
     }
@@ -326,7 +295,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// After a `[`: the [`TokenKind::Bytes`] token [`tokenize_compact`]
+    /// After a `[`: the [`TokenKind::Bytes`] token [`CompactLexer`]
     /// folds its list into, and the lexer at its `]`, read straight from
     /// the text when the list is written the plain way (`0x12`
     /// or decimal integers, `,`, ASCII spaces and newlines). `None`
@@ -404,6 +373,39 @@ impl<'a> Lexer<'a> {
             },
             l,
         ))
+    }
+
+    /// Try the full integer and whitespace syntax (underscores, Unicode
+    /// spaces, …) if the plain byte-list scan failed. Leave the closing
+    /// bracket to the next call and roll back entirely on a non-list.
+    fn slow_byte_list(&self) -> Option<(Token, Self)> {
+        let mut l = self.clone();
+        let first = l.next_token().ok()?;
+        let TokenKind::Int(n) = first.kind else {
+            return None;
+        };
+        let mut bytes = vec![u8::try_from(n).ok()?];
+        let mut comma = true;
+        loop {
+            let before = l.clone();
+            let tok = l.next_token().ok()?;
+            match tok.kind {
+                TokenKind::Int(n) if !comma => bytes.push(u8::try_from(n).ok()?),
+                TokenKind::Comma if comma => {}
+                TokenKind::RBracket if bytes.len() >= 2 => {
+                    return Some((
+                        Token {
+                            kind: TokenKind::Bytes(bytes),
+                            end: before.pos,
+                            ..first
+                        },
+                        before,
+                    ));
+                }
+                _ => return None,
+            }
+            comma = !comma;
+        }
     }
 
     /// Skip ASCII spaces, tabs and newlines; `None` at the end of
@@ -861,6 +863,15 @@ mod tests {
             (RBracket, 4, 1)
         );
         assert_eq!((toks[4].line, toks[4].col), (4, 3));
+        // The token-by-token fallback preserves spans and folds unusual
+        // integer syntax. A failed probe leaves the original input intact.
+        let src = "[0x0_f,\u{2003}1_0,\n] []";
+        let toks = tokenize_compact(src).unwrap();
+        assert_eq!(toks[1].kind, TokenKind::Bytes(vec![15, 10]));
+        assert_eq!(&src[toks[1].start..toks[1].end], "0x0_f,\u{2003}1_0,");
+        assert_eq!((toks[2].line, toks[2].col), (2, 1));
+        let src = "[0x0_f,\u{2003}1_0 + x]";
+        assert_eq!(tokenize_compact(src).unwrap(), tokenize(src).unwrap());
         // Not byte lists: a wide value, an identifier, a doubled comma.
         for s in ["[0x1, 0x0100]", "[0x1, 0x2a.b]", "[1,, 2]", "[1 2]"] {
             assert!(
