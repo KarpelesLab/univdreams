@@ -500,7 +500,7 @@ fn reverse_postorder<I: ArchInsn>(
     post
 }
 
-fn block_successors<I: ArchInsn>(
+pub(crate) fn block_successors<I: ArchInsn>(
     block: &BasicBlock<I>,
     block_idx: &HashMap<VAddr, usize>,
 ) -> Vec<usize> {

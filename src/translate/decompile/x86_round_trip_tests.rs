@@ -35,7 +35,13 @@ fn rebuild(bitness: Bitness, bytes: &[u8], addr: u64) -> (String, Vec<u8>) {
 fn rebuild_with(bitness: Bitness, bytes: &[u8], addr: u64, data: &Data) -> (String, Vec<u8>) {
     let insns = decode(bitness, bytes, addr).expect("decode");
     let lifted = lift_function("f".into(), &insns).expect("lift");
-    let f = build_function(&lifted, None, &HashMap::new(), data);
+    let f = build_function(
+        &lifted,
+        None,
+        &HashMap::new(),
+        data,
+        super::x86_types::Abi::SysV,
+    );
     let (arch, bits) = match bitness {
         Bitness::Bits64 => ("x86_64", 64),
         _ => ("i386", 32),
@@ -220,4 +226,121 @@ fn a_jmp_the_encoder_wouldnt_give_back_stays_asm() {
     ];
     assert_round_trips(Bitness::Bits32, &bytes, 0x1000);
     assert_round_trips(Bitness::Bits64, &bytes, 0x1000);
+}
+
+#[test]
+fn types_from_abi_slots_and_accesses_survive_recompilation() {
+    for (bits, bytes, expected) in [
+        // movsx eax,word ptr [rdi+rsi*2]; ret
+        (
+            Bitness::Bits64,
+            &[0x0f, 0xbf, 0x04, 0x77, 0xc3][..],
+            "arg0: ptr<i16> @rdi, arg1: u64 @rsi) -> i32",
+        ),
+        // mov eax,[esp+4]; movzx eax,byte ptr [eax]; ret
+        (
+            Bitness::Bits32,
+            &[0x8b, 0x44, 0x24, 4, 0x0f, 0xb6, 0, 0xc3],
+            "arg0: ptr<u8> @arg_8) -> u32",
+        ),
+        // frame, mov eax,[ebp+8]; mov [eax],ecx; pop ebp; ret
+        (
+            Bitness::Bits32,
+            &[0x55, 0x89, 0xe5, 0x8b, 0x45, 8, 0x89, 8, 0x5d, 0xc3],
+            "arg0: ptr<u32> @arg_8) -> unknown",
+        ),
+        // Spill rdi, reload into rax, read float at [rax].
+        (
+            Bitness::Bits64,
+            &[
+                0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0x7d, 0xf8, 0x48, 0x8b, 0x45, 0xf8, 0xf3, 0x0f,
+                0x10, 0x00, 0x5d, 0xc3,
+            ],
+            "arg0: ptr<f32> @rdi) -> f32",
+        ),
+        // mov eax,[esp+4]; fld dword ptr [eax]; ret
+        (
+            Bitness::Bits32,
+            &[0x8b, 0x44, 0x24, 4, 0xd9, 0, 0xc3],
+            "arg0: ptr<f32> @arg_8) -> f32",
+        ),
+        // lea eax,[rdi+rsi]; ret. No dereference.
+        (
+            Bitness::Bits64,
+            &[0x8d, 0x04, 0x37, 0xc3],
+            "arg0: u32 @rdi, arg1: u32 @rsi) -> u32",
+        ),
+    ] {
+        let (text, lowered) = rebuild(bits, bytes, 0x1000);
+        assert_eq!(lowered, bytes, "{text}");
+        assert!(
+            text.contains(expected) && text.contains("inferred"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn arguments_distinguish_windows_registers_and_defer_to_debug_info() {
+    use super::x86_types::Abi;
+    use crate::ast::{Param, Type};
+    // movzx eax,word ptr [rcx]; ret
+    let bytes = [0x0f, 0xb7, 0x01, 0xc3];
+    let f = lift_function(
+        "fetch".into(),
+        &decode(Bitness::Bits64, &bytes, 0x1000).unwrap(),
+    )
+    .unwrap();
+    let build = |debug, abi| build_function(&f, debug, &HashMap::new(), &NO_DATA, abi);
+    let win = build(None, Abi::Win64).signature.unwrap();
+    assert_eq!(win.params[0].ty, Type::Pointer(Box::new(Type::U16)));
+    assert_eq!(win.params[0].location.as_deref(), Some("rcx"));
+    assert!(build(None, Abi::SysV).signature.is_none());
+    let debug = crate::debug::DebugFunction {
+        addr: 0x1000,
+        name: "fetch".into(),
+        return_type: Type::I64,
+        params: vec![Param {
+            name: "data".into(),
+            ty: Type::Pointer(Box::new(Type::I16)),
+            location: None,
+        }],
+    };
+    let decl = build(Some(&debug), Abi::Win64);
+    assert_eq!(decl.signature.unwrap().params, debug.params);
+    assert!(!decl.attrs.iter().any(|a| a.key == "inferred"));
+}
+
+#[test]
+fn conflicting_accesses_and_dead_origins_do_not_invent_pointee_types() {
+    for (bytes, expected) in [
+        // Byte then dword loads, one pointer to different widths.
+        (
+            &[0x0f, 0xb6, 0x07, 0x8b, 0x47, 4, 0xc3][..],
+            "arg0: ptr<unknown>",
+        ),
+        // test edi,edi; je use; mov edi,1; use: mov eax,[rdi]; ret
+        (
+            &[0x85, 0xff, 0x74, 5, 0xbf, 1, 0, 0, 0, 0x8b, 7, 0xc3],
+            "arg0: u32 @rdi",
+        ),
+        // First use after a call is not the incoming argument.
+        (&[0xe8, 0, 0, 0, 0, 0x8b, 7, 0xc3], "fn f()"),
+        // Overwriting edi kills the entire rdi alias.
+        (&[0x31, 0xff, 0x8b, 7, 0xc3], "fn f()"),
+        // A partial overwrite of a pointer spilled in the red zone.
+        (
+            &[
+                0x48, 0x89, 0x7c, 0x24, 0xf8, 0xc6, 0x44, 0x24, 0xfa, 0, 0x48, 0x8b, 0x44, 0x24,
+                0xf8, 0x8b, 0, 0xc3,
+            ],
+            "arg0: u64 @rdi",
+        ),
+        // One reachable exit writes eax, another leaves rax alone.
+        (&[0x85, 0xff, 0x74, 3, 0x89, 0xf8, 0xc3, 0xc3], "-> unknown"),
+    ] {
+        let (text, lowered) = rebuild(Bitness::Bits64, bytes, 0x1000);
+        assert_eq!(lowered, bytes, "{text}");
+        assert!(text.contains(expected), "{text}");
+    }
 }

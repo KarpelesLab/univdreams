@@ -58,6 +58,7 @@ pub mod wasm;
 mod wasm_disasm;
 #[cfg(test)]
 mod x86_round_trip_tests;
+mod x86_types;
 
 pub use container::decompile_container;
 pub use data_lookup::DataLookup;
@@ -1980,7 +1981,13 @@ fn decode_function(
             .and_then(|insns| Ok(lift_function(f.name.clone(), &insns)?))
             .map(|lifted| {
                 let debug = debug_by_addr.get(&f.addr.0);
-                build_function::build_function(&lifted, debug, name_at, lookup)
+                build_function::build_function(
+                    &lifted,
+                    debug,
+                    name_at,
+                    lookup,
+                    x86_types::Abi::SysV,
+                )
             }),
         Arch::Aarch64 => crate::arch::aarch64::decode(slice, f.addr.0)
             .map_err(Error::Aarch64Decode)

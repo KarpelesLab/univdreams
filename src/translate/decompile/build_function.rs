@@ -29,6 +29,7 @@ pub fn build_function(
     debug: Option<&DebugFunction>,
     name_at: &HashMap<u64, String>,
     data: &dyn DataLookup,
+    abi64: super::x86_types::Abi,
 ) -> FnDecl {
     let signature = debug.map(|d| Signature {
         params: d.params.clone(),
@@ -446,6 +447,23 @@ pub fn build_function(
         rewrite_param_register_reads(&mut body, &param_regs);
     }
 
+    // Only attach guesses after lifting. Inferred information must
+    // never decide which instructions to fold or regenerate.
+    let signature = signature.or_else(|| {
+        use crate::arch::x86::Bitness;
+        let abi = match bitness {
+            Bitness::Bits64 => abi64,
+            Bitness::Bits32 if !abi_is_thiscall => super::x86_types::Abi::Stack32,
+            _ => return None,
+        };
+        let inferred = super::x86_types::infer(f, abi, &sp_delta_at)?;
+        attrs.push(crate::ast::Attribute {
+            key: "inferred".into(),
+            value: crate::ast::AttrValue::Flag,
+        });
+        Some(inferred)
+    });
+
     FnDecl {
         addr: Some(f.addr.0),
         name: f.name.clone(),
@@ -469,10 +487,8 @@ pub fn build_function(
 ///   IS read).
 /// * `ret N` without an early ECX read → stdcall.
 ///
-/// 64-bit functions get an `#[abi="sysv"]` or `#[abi="win64"]`
-/// attribute when the platform hints are clear; we default to
-/// `sysv` for ELF inputs and `win64` for PE since the CLI passes
-/// those through different decompile entry points already.
+/// For 64-bit functions the file format selects the default
+/// argument registers. No additional ABI attribute is needed.
 fn detect_calling_convention_attrs(
     f: &Function<DecodedInsn>,
     ssa: &crate::translate::decompile::ssa::SsaInfo,
@@ -4540,9 +4556,6 @@ fn discover_locals(f: &Function<DecodedInsn>, sp_table: &HashMap<u64, i64>) -> V
     // seen at the slot; the bool tracks whether ANY access used a
     // signed `MemorySize::Int*` (treating it as `iN` instead of `uN`).
     let mut stack: BTreeMap<i64, (u32, bool)> = BTreeMap::new();
-    // Stack slots that show up as a memory-base register in any
-    // `[slot+disp]` access — they're pointers to something.
-    let mut stack_pointer_slots: HashSet<i64> = HashSet::new();
     // Registers keyed by canonical full-width name. Same max-size
     // rule.
     let mut regs: BTreeMap<String, u32> = BTreeMap::new();
@@ -4623,31 +4636,8 @@ fn discover_locals(f: &Function<DecodedInsn>, sp_table: &HashMap<u64, i64>) -> V
                     _ => {}
                 }
             }
-            // Track stack slots whose value gets used as a memory
-            // base (i.e., the slot acts as a pointer). The slot
-            // itself was loaded into a register prior; iced exposes
-            // base/index regs of memory operands but not their
-            // origin slot — so the heuristic here is conservative
-            // (only the EBP/ESP cases are recorded; far-base
-            // pointer chains aren't traced).
-            for op_idx in 0..insn.iced.op_count() {
-                if insn.iced.op_kind(op_idx) == OpKind::Memory {
-                    let base = insn.iced.memory_base();
-                    if !matches!(
-                        base,
-                        Register::EBP
-                            | Register::ESP
-                            | Register::RBP
-                            | Register::RSP
-                            | Register::None
-                    ) {
-                        let _ = stack_pointer_slots.insert(0); // placeholder
-                    }
-                }
-            }
         }
     }
-    let _ = stack_pointer_slots;
 
     let mut out: Vec<LocalDecl> = Vec::with_capacity(stack.len() + regs.len());
     for (disp, (size, signed)) in &stack {

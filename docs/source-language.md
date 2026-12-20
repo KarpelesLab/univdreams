@@ -205,10 +205,23 @@ fn main() -> i32 {
 What's pinned here:
 
 - **Function address**: `@addr(0x1209)` — used by the lower path to slice the function back into its section's coordinate space. Default function name is `sub_<hex_addr>` for any function the discovery layer couldn't put a real name on; that name encodes the address, so even unnamed functions sort correctly.
-- **Typed signature** (when DWARF / signatures supplied one): `() -> i32`. Signature is optional; without one the form is `fn name() { … }`. Parameter types and return types use the type vocabulary below.
+- A **typed signature** such as `() -> i32` is optional. A function without a known signature appears as `fn name() { … }`.
 - **Per-instruction pinned bytes**: every `@asm("text", [bytes])` has both a human-readable disassembly and the exact encoded bytes. Bytes are the ground truth for round-trip; text is for humans. Future iterations may drop the bytes when a text assembler can produce byte-identical output.
 
 Block boundaries from the lifted CFG surface as `// block: 0x…` comments and direct-branch targets as `// -> 0x…` annotations. They're informational; the parser preserves them through round-trip.
+
+### Inferred x86 signatures
+
+When DWARF supplies no signature, the x86 lifter can infer one from accesses to incoming arguments. For example, a function that reads a signed halfword at `rdi + 2*rsi` and extends it into `eax` can appear as
+
+```ud
+fn lookup(arg0: ptr<i16> @rdi, arg1: u64 @rsi) -> i32 #[inferred] {
+    @asm("movsx eax,word ptr [rdi+rsi*2]", [0x0f, 0xbf, 0x04, 0x77])
+    @asm("ret", [0xc3])
+}
+```
+
+`#[inferred]` marks a best estimate. Each `@location` identifies a register or a conventional i386 stack slot such as `@arg_8`. The pass follows full-width copies and spills, keeps origins that agree at control-flow joins, and drops them at calls. Conflicting memory widths produce `ptr<unknown>`. A plain integer width uses the unsigned spelling unless an instruction supplies evidence of signedness. The original source may have additional unused arguments or a different return type. The compiler ignores the inferred signature when rebuilding the code.
 
 ## Type vocabulary
 

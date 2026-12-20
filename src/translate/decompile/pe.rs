@@ -1339,7 +1339,8 @@ fn lift_pe_function(
     }
     let consumed: usize = insns.iter().map(|i| i.original_bytes.len()).sum();
     let lifted = lift_function(name.to_string(), &insns).ok()?;
-    let fn_decl = build_function::build_function(&lifted, None, name_at, pe);
+    let fn_decl =
+        build_function::build_function(&lifted, None, name_at, pe, super::x86_types::Abi::Win64);
     let mut out = Vec::with_capacity(2);
     out.push(Item::Function(crate::ast::FnDecl {
         addr: Some(file_offset),
