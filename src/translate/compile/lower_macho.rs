@@ -584,6 +584,40 @@ fn read_optional_byte_list(fields: &[Field], name: &str) -> Result<Vec<u8>, Mach
     read_byte_list(fields, name)
 }
 
+/// Map function file offsets back to virtual instruction addresses
+/// for the assembly verifier. Object file sections can have different
+/// biases even within one segment.
+pub(super) fn instruction_addresses(
+    module: &Module,
+) -> std::collections::BTreeMap<u64, (u64, u64)> {
+    let mut ranges = std::collections::BTreeMap::new();
+    if read_string(module, "format").as_deref() != Some("macho") {
+        return ranges;
+    }
+    let Ok(build) = build_block(module) else {
+        return ranges;
+    };
+    let Ok(Value::List(commands)) = lookup_field(build, "commands") else {
+        return ranges;
+    };
+    for command in commands {
+        let Value::Block(fields) = command else {
+            continue;
+        };
+        if !matches!(read_u32(fields, "cmd"), Ok(LC_SEGMENT_64)) {
+            continue;
+        }
+        if let Ok(segment) = read_segment_block(fields, true) {
+            for sec in segment.sections {
+                if sec.flags & 0x8000_0400 != 0 || sec.flags & 0xff == 8 {
+                    ranges.insert(u64::from(sec.offset), (sec.addr, sec.size));
+                }
+            }
+        }
+    }
+    ranges
+}
+
 fn read_segment_block(cmd_fields: &[Field], wide: bool) -> Result<Segment64, MachoLowerError> {
     let value = lookup_field(cmd_fields, "segment")?;
     let Value::Block(fields) = value else {

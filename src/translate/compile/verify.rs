@@ -11,6 +11,8 @@
 //! verification is "does the user's text agree with the canonical
 //! form iced would produce for these bytes."
 
+use std::collections::HashMap;
+
 use crate::arch::x86::{Bitness, VerifyAsm, verify_intel_text};
 use crate::ast::{Item, Stmt, UdFile, Value};
 
@@ -60,8 +62,30 @@ pub fn verify_asm(file: &UdFile) -> Vec<AsmWarning> {
     if !arch_is_x86_64(&file.module.fields) {
         return Vec::new();
     }
+    // Mach-O @addr is a file offset, while RIP-relative operands
+    // and symbolic branch targets were decoded at virtual addresses.
+    let ranges = super::lower_macho::instruction_addresses(&file.module);
+    let virtual_addr = |off: u64| {
+        let (&start, &(addr, size)) = ranges.range(..=off).next_back()?;
+        let delta = off - start;
+        if delta < size {
+            addr.checked_add(delta)
+        } else {
+            None
+        }
+    };
+    let mut names = HashMap::new();
+    if !ranges.is_empty() {
+        for item in &file.items {
+            if let Item::Function(f) = item
+                && let Some(addr) = f.addr.and_then(virtual_addr)
+            {
+                names.insert(addr, f.name.as_str());
+            }
+        }
+    }
     let mut out = Vec::new();
-    walk(&file.items, None, &mut out);
+    walk(&file.items, None, &virtual_addr, &names, &mut out);
     out
 }
 
@@ -71,24 +95,47 @@ fn arch_is_x86_64(fields: &[crate::ast::Field]) -> bool {
         .any(|f| f.name == "arch" && matches!(&f.value, Value::String(s) if s == "x86_64"))
 }
 
-fn walk(items: &[Item], section: Option<&str>, out: &mut Vec<AsmWarning>) {
+fn walk(
+    items: &[Item],
+    section: Option<&str>,
+    virtual_addr: &dyn Fn(u64) -> Option<u64>,
+    names: &HashMap<u64, &str>,
+    out: &mut Vec<AsmWarning>,
+) {
     for item in items {
         match item {
-            Item::Function(f) => verify_fn_body(f, section, out),
-            Item::Section { name, items, .. } => walk(items, Some(name.as_str()), out),
-            Item::Comment(_)
-            | Item::Raw { .. }
-            | Item::Strings { .. }
-            | Item::Notes { .. }
-            | Item::JumpTable { .. } => {}
+            Item::Function(f) => {
+                let offset = f.addr.unwrap_or(0);
+                let mut cursor = virtual_addr(offset).unwrap_or(offset);
+                verify_stmts(f, section, &f.body, &mut cursor, names, out);
+            }
+            Item::Section { name, items, .. } => walk(items, Some(name), virtual_addr, names, out),
+            _ => {}
         }
     }
 }
 
-fn verify_fn_body(f: &crate::ast::FnDecl, section: Option<&str>, out: &mut Vec<AsmWarning>) {
-    let base_addr = f.addr.unwrap_or(0);
-    let mut cursor = base_addr;
-    verify_stmts(f, section, &f.body, &mut cursor, out);
+/// A symbolic operand is valid only when the instruction actually
+/// branches to the named function. Leave other operands untouched.
+fn matches_named_target(
+    names: &HashMap<u64, &str>,
+    text: &str,
+    canonical: &str,
+    bytes: &[u8],
+    ip: u64,
+) -> bool {
+    use iced_x86::{Decoder, DecoderOptions, OpKind};
+    if names.is_empty() {
+        return false;
+    }
+    let i = Decoder::with_ip(64, bytes, ip, DecoderOptions::NONE).decode();
+    if i.op0_kind() != OpKind::NearBranch64 {
+        return false;
+    }
+    let target = i.near_branch_target();
+    names.get(&target).is_some_and(|name| {
+        crate::translate::decompile::sleigh::rename_target(canonical, target, name) == text
+    })
 }
 
 #[allow(clippy::too_many_lines)]
@@ -97,6 +144,7 @@ fn verify_stmts(
     section: Option<&str>,
     stmts: &[Stmt],
     cursor: &mut u64,
+    names: &HashMap<u64, &str>,
     out: &mut Vec<AsmWarning>,
 ) {
     for (i, stmt) in stmts.iter().enumerate() {
@@ -112,6 +160,8 @@ fn verify_stmts(
                 };
                 match verify_intel_text(Bitness::Bits64, text, bytes, *cursor) {
                     VerifyAsm::Match => {}
+                    VerifyAsm::Diverged { canonical }
+                        if matches_named_target(names, text, &canonical, bytes, *cursor) => {}
                     VerifyAsm::Diverged { canonical } => {
                         out.push(AsmWarning::Divergence {
                             location,
@@ -217,11 +267,11 @@ fn verify_stmts(
                 }) {
                     *cursor = cursor.saturating_add(hb.len() as u64);
                 }
-                verify_stmts(f, section, pre_body, cursor, out);
+                verify_stmts(f, section, pre_body, cursor, names, out);
                 *cursor = cursor.saturating_add(cond_bytes.len() as u64);
-                verify_stmts(f, section, then_body, cursor, out);
+                verify_stmts(f, section, then_body, cursor, names, out);
                 if let Some(else_body) = else_body {
-                    verify_stmts(f, section, else_body, cursor, out);
+                    verify_stmts(f, section, else_body, cursor, names, out);
                 }
             }
             Stmt::Loop {
@@ -233,7 +283,7 @@ fn verify_stmts(
                 if let Some(jmp) = entry_jmp_bytes {
                     *cursor = cursor.saturating_add(jmp.len() as u64);
                 }
-                verify_stmts(f, section, body, cursor, out);
+                verify_stmts(f, section, body, cursor, names, out);
                 *cursor = cursor.saturating_add(tail_bytes.len() as u64);
             }
             Stmt::IfBlock {
@@ -244,9 +294,9 @@ fn verify_stmts(
                 ..
             } => {
                 *cursor = cursor.saturating_add(cond_bytes.len() as u64);
-                verify_stmts(f, section, then_body, cursor, out);
+                verify_stmts(f, section, then_body, cursor, names, out);
                 *cursor = cursor.saturating_add(then_tail_jmp.len() as u64);
-                verify_stmts(f, section, else_body, cursor, out);
+                verify_stmts(f, section, else_body, cursor, names, out);
             }
             Stmt::WhileBlock {
                 entry_bytes,
@@ -255,7 +305,7 @@ fn verify_stmts(
                 ..
             } => {
                 *cursor = cursor.saturating_add(entry_bytes.len() as u64);
-                verify_stmts(f, section, body, cursor, out);
+                verify_stmts(f, section, body, cursor, names, out);
                 *cursor = cursor.saturating_add(tail_bytes.len() as u64);
             }
             Stmt::Comment(_) => {}

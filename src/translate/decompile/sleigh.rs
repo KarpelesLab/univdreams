@@ -817,7 +817,7 @@ pub fn functions(codes: &[&Code], known: &Known) -> Known {
 
 /// `text` with each hex number equal to `to` replaced by `name`: a word
 /// `0x1234`, or `1234h` as Intel syntax writes it.
-fn rename_target(text: &str, to: u64, name: &str) -> String {
+pub(crate) fn rename_target(text: &str, to: u64, name: &str) -> String {
     let hex_value = |word: &str| -> Option<u64> {
         let digits = match word.strip_prefix("0x") {
             Some(digits) => digits,
