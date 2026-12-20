@@ -474,6 +474,20 @@ pub(super) fn ti_boot(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
         field("endian", Value::String(endian.into())),
         int("entry", t.entry),
     ];
+    if let Some(a) = &t.ascii {
+        fields.push(field(
+            "ascii",
+            Value::Block(vec![
+                field("case", Value::String(a.case.name().into())),
+                int("group", a.group as u64),
+                int("columns", a.columns as u64),
+                field("separator", Value::byte_list(&a.separator)),
+                field("line_break", Value::byte_list(&a.line_break)),
+                field("prefix", Value::byte_list(&a.prefix)),
+                field("suffix", Value::byte_list(&a.suffix)),
+            ]),
+        ));
+    }
     let arch = match t.header {
         Header::C28x { key, registers } => {
             fields.push(int("key", key));

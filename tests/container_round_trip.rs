@@ -1421,3 +1421,21 @@ fn ti_boot_c6000_keeps_nonzero_alignment_bytes() {
         assert_eq!(lower_any(&ast).unwrap(), bytes);
     }
 }
+
+#[test]
+fn ti_boot_ascii_hex_keeps_framing_and_wraps_after_edits() {
+    use univdreams::format::ti_boot::BootTable;
+    let text = b"\x02\r\nAA 08 00 00 00 00 00 00 \r\n00 00 00 00 00 00 00 00 \r\n00 00 3F 00 01 80 02 00 \r\n3F 00 00 80 34 12 AB CD \r\n00 00 \r\n\x03\r\n";
+    assert!(looks_like_container(text));
+    let ast = round_trip(text, "ti_boot", None);
+    let source = univdreams::ast::emit(&ast);
+    assert!(source.contains("columns: 0x8"), "{source}");
+    let edited = parse(&source.replace("entry: 0x3f8001", "entry: 0x3f8002")).unwrap();
+    let out = lower_any(&edited).unwrap();
+    let expected = std::str::from_utf8(text).unwrap().replace("01 80", "02 80");
+    assert_eq!(out, expected.as_bytes());
+    assert!(BootTable::parse(&text[..text.len() - 3]).is_none());
+    assert!(BootTable::parse(b"\x02\nAA 08 00 00 0Q 00\n\x03").is_none());
+    let words = b"\x02\n10aa 0000 0000 0000 0000 0000 0000 0000 0000 003f 8000 0001 003f 8000 1234 0000\n\x03";
+    round_trip(words, "ti_boot", None);
+}

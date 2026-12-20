@@ -3,6 +3,8 @@
 //! C6000 tables (SPRUEC6G, "Boot Table Structure") count bytes and
 //! pad each payload to a four-byte boundary.
 
+use super::text_records::{Case, hex_digits, hex_val};
+
 /// The byte order within a C28x word or a C6000 32-bit field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Endian {
@@ -87,9 +89,109 @@ pub struct Block {
     pub pad: Vec<u8>,
 }
 
-/// One binary boot table including its terminating zero count.
+/// Continuous ASCII-Hex output of the TI hex conversion tools (SPRU513P,
+/// §12.14.1). Prefix and suffix include the STX/ETX framing. A line
+/// break replaces the ordinary separator every `columns` groups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsciiHex {
+    pub group: usize,
+    pub columns: usize,
+    pub case: Case,
+    pub separator: Vec<u8>,
+    pub line_break: Vec<u8>,
+    pub prefix: Vec<u8>,
+    pub suffix: Vec<u8>,
+}
+
+impl AsciiHex {
+    fn framed(bytes: &[u8]) -> bool {
+        bytes.first() == Some(&2) && bytes.trim_ascii_end().last() == Some(&3)
+    }
+
+    fn parse(bytes: &[u8]) -> Option<(Self, Vec<u8>)> {
+        let text = bytes
+            .trim_ascii_end()
+            .strip_prefix(&[2])?
+            .strip_suffix(&[3])?
+            .trim_ascii();
+        let start = bytes.iter().position(u8::is_ascii_hexdigit)?;
+        let mut fields = text.chunk_by(|a, b| a.is_ascii_whitespace() == b.is_ascii_whitespace());
+        let mut case = Case::Neutral;
+        let mut data = Vec::new();
+        let mut group = 0;
+        let mut separator = &[][..];
+        let mut line_break = &[][..];
+        let mut columns = 0;
+        while let Some(token) = fields.next() {
+            if group == 0 {
+                group = match token.len() {
+                    2 | 4 | 8 => token.len() / 2,
+                    _ => return None,
+                };
+            }
+            if token.len() != 2 * group {
+                return None;
+            }
+            for &[h, l] in token.as_chunks::<2>().0 {
+                let (hi, hc) = hex_val(h)?;
+                let (lo, lc) = hex_val(l)?;
+                case = case.merge(hc)?.merge(lc)?;
+                data.push(hi << 4 | lo);
+            }
+            let Some(space) = fields.next() else { break };
+            let count = data.len() / group;
+            if columns == 0 && space.iter().any(|&b| b == b'\n' || b == b'\r') {
+                columns = count;
+                line_break = space;
+            }
+            if columns != 0 && count.is_multiple_of(columns) {
+                if space != line_break {
+                    return None;
+                }
+            } else if separator.is_empty() {
+                separator = space;
+            } else if space != separator {
+                return None;
+            }
+        }
+        Some((
+            Self {
+                group,
+                columns,
+                case,
+                separator: separator.to_vec(),
+                line_break: line_break.to_vec(),
+                prefix: bytes[..start].to_vec(),
+                suffix: bytes[start + text.len()..].to_vec(),
+            },
+            data,
+        ))
+    }
+
+    fn wrap(&self, data: &[u8]) -> Result<Vec<u8>, &'static str> {
+        if !matches!(self.group, 1 | 2 | 4) || !data.len().is_multiple_of(self.group) {
+            return Err("expected whole ASCII-Hex groups of 1, 2 or 4 bytes");
+        }
+        let mut out = self.prefix.clone();
+        for (i, group) in data.chunks_exact(self.group).enumerate() {
+            if i != 0 {
+                out.extend_from_slice(if self.columns != 0 && i.is_multiple_of(self.columns) {
+                    &self.line_break
+                } else {
+                    &self.separator
+                });
+            }
+            hex_digits(&mut out, group, self.case);
+        }
+        out.extend_from_slice(&self.suffix);
+        Ok(out)
+    }
+}
+
+/// One boot table including its terminating zero count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootTable {
+    pub ascii: Option<AsciiHex>,
     pub header: Header,
     pub endian: Endian,
     pub entry: u32,
@@ -124,12 +226,23 @@ pub fn looks_like_ti_boot(bytes: &[u8]) -> bool {
     c28x_key(bytes).is_some()
         || c6000_header(bytes, Endian::Big)
         || c6000_header(bytes, Endian::Little)
+        || AsciiHex::framed(bytes)
 }
 
 impl BootTable {
     /// Parse a C28x stream or a C6000 table with an identifiable entry.
     #[must_use]
     pub fn parse(bytes: &[u8]) -> Option<Self> {
+        if AsciiHex::framed(bytes) {
+            let (layout, data) = AsciiHex::parse(bytes)?;
+            let mut table = Self::parse_binary(&data)?;
+            table.ascii = Some(layout);
+            return Some(table);
+        }
+        Self::parse_binary(bytes)
+    }
+
+    fn parse_binary(bytes: &[u8]) -> Option<Self> {
         if let Some(endian) = c28x_key(bytes)
             && let Some(table) = Self::c28x(bytes, endian)
         {
@@ -173,6 +286,7 @@ impl BootTable {
             return None;
         }
         Some(Self {
+            ascii: None,
             header: Header::C28x { key, registers },
             endian,
             entry,
@@ -211,6 +325,7 @@ impl BootTable {
             return None;
         }
         Some(Self {
+            ascii: None,
             header: Header::C6000,
             endian,
             entry,
@@ -281,7 +396,10 @@ impl BootTable {
             }
         }
         out.extend_from_slice(&self.trailer);
-        Ok(out)
+        match &self.ascii {
+            Some(layout) => layout.wrap(&out),
+            None => Ok(out),
+        }
     }
 }
 

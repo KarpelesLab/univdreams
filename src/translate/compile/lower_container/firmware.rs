@@ -424,7 +424,8 @@ pub(super) fn lower_pci_rom(mut file: UdFile) -> Result<Vec<u8>> {
 }
 
 pub(super) fn lower_ti_boot(mut file: UdFile) -> Result<Vec<u8>> {
-    use crate::format::ti_boot::{Block, BootTable, Endian, Header};
+    use crate::format::text_records::Case;
+    use crate::format::ti_boot::{AsciiHex, Block, BootTable, Endian, Header};
     let parts = lower_parts(&mut file, "ti_boot")?;
     let mem = Memory(&parts);
     let b = Fields::build(&file.module, "ti_boot")?;
@@ -468,7 +469,22 @@ pub(super) fn lower_ti_boot(mut file: UdFile) -> Result<Vec<u8>> {
             pad: e.bytes("pad")?,
         });
     }
+    let ascii = if b.get("ascii").is_some() {
+        let a = b.block("ascii")?;
+        Some(AsciiHex {
+            group: a.int_as("group")?,
+            columns: a.int_as("columns")?,
+            case: a.case("case", Case::Upper)?,
+            separator: a.bytes("separator")?,
+            line_break: a.bytes("line_break")?,
+            prefix: a.bytes("prefix")?,
+            suffix: a.bytes("suffix")?,
+        })
+    } else {
+        None
+    };
     let table = BootTable {
+        ascii,
         header,
         endian,
         entry: b.int_as("entry")?,
