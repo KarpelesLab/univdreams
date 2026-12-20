@@ -1,5 +1,5 @@
 //! Helpers shared by the hex-text firmware formats ([`super::ihex`],
-//! [`super::srec`], [`super::titxt`]).
+//! [`super::srec`], [`super::titxt`], [`super::cyacd`]).
 
 /// The case of a run of hex digits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

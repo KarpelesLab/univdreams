@@ -16,7 +16,7 @@
 //!   (`RawImage`).
 //! * [`wasm`] — WebAssembly modules (`WasmFile`).
 //! * Firmware containers: [`ihex`] (Intel HEX), [`srec`] (Motorola
-//!   S-records), [`titxt`] (TI-TXT), [`gzip`] (gzip members and
+//!   S-records), [`titxt`] (TI-TXT), [`cyacd`] (Cypress PSoC), [`gzip`] (gzip members and
 //!   inflate; [`deflate`] reproduces zlib's and GNU gzip's streams), [`dtb`] (flattened device trees), [`uimage`] (U-Boot
 //!   legacy images), [`mbn`] (Qualcomm MBN), [`uefi`] (UEFI capsules, flash
 //!   images and firmware volumes).
@@ -52,6 +52,7 @@ pub mod android;
 pub mod ar;
 pub mod bzip2;
 pub mod cbfs;
+pub mod cyacd;
 pub mod deflate;
 pub mod dfu;
 pub mod dtb;

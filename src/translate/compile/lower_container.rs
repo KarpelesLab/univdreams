@@ -61,6 +61,7 @@ pub const FORMATS: &[&str] = &[
     "ihex",
     "srec",
     "titxt",
+    "cyacd",
     "gzip",
     "dtb",
     "uimage",
@@ -107,6 +108,7 @@ const CONTAINERS: &[&str] = &[
     "ihex",
     "srec",
     "titxt",
+    "cyacd",
     "gzip",
     "dtb",
     "uimage",
@@ -143,6 +145,7 @@ pub fn lower_any_owned(file: UdFile) -> Result<Vec<u8>> {
         "ihex" => lower_ihex(file),
         "srec" => lower_srec(file),
         "titxt" => lower_titxt(file),
+        "cyacd" => lower_cyacd(file),
         "gzip" => lower_gzip(file),
         "dtb" => lower_dtb(file),
         "uimage" => lower_uimage(file),
@@ -525,6 +528,78 @@ fn lower_srec(mut file: UdFile) -> Result<Vec<u8>> {
         trailer: blob(&b, &mem, "trailer")?,
     };
     Ok(srec.write_to_vec())
+}
+
+fn lower_cyacd(mut file: UdFile) -> Result<Vec<u8>> {
+    use crate::format::cyacd::{CyacdFile, Row};
+    let parts = lower_parts(&mut file, "cyacd")?;
+    let mem = Memory(&parts);
+    let b = Fields::build(&file.module, "cyacd")?;
+    let case = b.case("case", Case::Upper)?;
+    let eol = b.eol("eol", "\r\n")?;
+    let mut rows = Vec::new();
+    for (i, v) in b.list("rows")?.iter().enumerate() {
+        let e = b.entry(v)?;
+        let array = e.int_as("array")?;
+        let first: u16 = e.int_as("row")?;
+        let len = usize::from(e.int_as::<u16>("len")?);
+        let name = format!("segment_{i}");
+        let data = mem
+            .part(&name)
+            .ok_or_else(|| e.error(format!("missing part `{name}`")))?;
+        if len == 0 || data.is_empty() || !data.len().is_multiple_of(len) {
+            return Err(e.error(format!("`{name}` must contain whole nonempty rows")));
+        }
+        let start = rows.len();
+        for (j, data) in data.chunks_exact(len).enumerate() {
+            let row = u16::try_from(usize::from(first) + j)
+                .map_err(|_| e.error(format!("`{name}` extends past row 65535")))?;
+            let mut r = Row {
+                array,
+                row,
+                data: data.to_vec(),
+                checksum: 0,
+                case,
+                eol,
+            };
+            r.checksum = r.computed_checksum();
+            rows.push(r);
+        }
+        if e.get("overrides").is_some() {
+            for v in e.list("overrides")? {
+                let q = e.entry(v)?;
+                let r = rows[start..]
+                    .get_mut(q.int_as::<usize>("index")?)
+                    .ok_or_else(|| q.error(format!("override outside `{name}`")))?;
+                r.eol = q.eol("eol", r.eol)?;
+                r.case = q.case("case", r.case)?;
+                if q.get("checksum").is_some() {
+                    r.checksum = q.int_as("checksum")?;
+                }
+            }
+        }
+    }
+    let cyacd = CyacdFile {
+        silicon_id: b.int_as("silicon_id")?,
+        silicon_rev: b.int_as("silicon_rev")?,
+        checksum_type: b.int_as("checksum_type")?,
+        case: b.case("header_case", case)?,
+        eol: b.eol("header_eol", eol)?,
+        rows,
+        prefix: blob(&b, &mem, "prefix")?,
+        trailer: blob(&b, &mem, "trailer")?,
+    };
+    if cyacd.checksum_type > 1 || cyacd.rows.is_empty() {
+        return Err(b.error("expected checksum type 0 or 1 and at least one row"));
+    }
+    if cyacd.eol.is_empty()
+        || cyacd.rows[..cyacd.rows.len() - 1]
+            .iter()
+            .any(|r| r.eol.is_empty())
+    {
+        return Err(b.error("only the last row can omit its line ending"));
+    }
+    Ok(cyacd.write_to_vec())
 }
 
 fn lower_titxt(mut file: UdFile) -> Result<Vec<u8>> {

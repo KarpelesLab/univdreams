@@ -59,7 +59,7 @@ The friendly fields at the top (`arch`, `abi`, etc.) reflect interpretation of t
 
 ### Firmware containers
 
-Files that wrap other images (`format: "ihex"`, `"srec"`, `"titxt"`, `"gzip"`, `"dtb"`, `"uimage"`, `"mbn"`, `"ar"`, `"tar"`, `"zip"`, `"trx"`, `"lzma"`, `"dfu"`, `"uf2"`, `"android_boot"`, `"xz"`, `"bzip2"`, `"fmap"`, `"cbfs"`, `"pci_rom"`, `"uefi_capsule"`, `"uefi_image"`, `"uefi_fv"`, `"frf"`, `"odx"`, `"sgo"`, `"lha"`) describe the wrapping in `build` and nest each payload: `build.parts.<name>` holds the payload's own `@module` fields, and `@section("<name>", addr) { … }` its items. Together they are a complete `.ud` file of their own — an ELF, a PE, a raw image, another container — lowered as such and placed back by the container:
+Files that wrap other images (`format: "ihex"`, `"srec"`, `"titxt"`, `"cyacd"`, `"gzip"`, `"dtb"`, `"uimage"`, `"mbn"`, `"ar"`, `"tar"`, `"zip"`, `"trx"`, `"lzma"`, `"dfu"`, `"uf2"`, `"android_boot"`, `"xz"`, `"bzip2"`, `"fmap"`, `"cbfs"`, `"pci_rom"`, `"uefi_capsule"`, `"uefi_image"`, `"uefi_fv"`, `"frf"`, `"odx"`, `"sgo"`, `"lha"`) describe the wrapping in `build` and nest each payload: `build.parts.<name>` holds the payload's own `@module` fields, and `@section("<name>", addr) { … }` its items. Together they are a complete `.ud` file of their own — an ELF, a PE, a raw image, another container — lowered as such and placed back by the container:
 
 ```ud
 @module {
@@ -91,6 +91,8 @@ Files that wrap other images (`format: "ihex"`, `"srec"`, `"titxt"`, `"gzip"`, `
 ```
 
 Derived values (record checksums, CRCs, lengths, a device tree's block offsets) are written only when the file's differ from what the payload gives, so an edited payload gets fresh ones (an MBN's header words are kept as written). A gzip stream is re-made by the compressor (`zlib` or GNU `gzip`, at `level`) that reproduces it; when none does, it is kept as a `deflate` part of bytes.
+
+A Cypress PSoC Creator file (`"cyacd"`, the original [.cyacd format](https://community.infineon.com/gfawx74859/attachments/gfawx74859/psoc4/45918/1/Bootloadable_v1_50.pdf#page=57)) gives the `silicon_id`, `silicon_rev` and transport `checksum_type` (0 or 1). Each entry in `rows` describes a run of consecutive equal-sized rows in one `array`, starting at `row` and taking `len` bytes per row from `segment_<n>`. Its section address is the offset within that array (`row * len`, including any ECC data). The file gives no physical array base. Recompiling derives the row count and each row's two's-complement checksum from the payload. Per-row `overrides` by zero-based `index` preserve unusual checksums, hex case and line endings. Hex digits must use one case per line. CYACD2 uses a different layout and is unsupported.
 
 An `ar` archive (`format: "ar"`, `.a` and `.deb` files) lists its `members` with their header fields as text, and a tar archive (`"tar"`) its `entries` with their header fields as NUL-padded text (the size and header checksum derived); each member's data is a part, named after it, decompiled as what it is.
 

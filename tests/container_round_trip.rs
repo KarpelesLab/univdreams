@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use univdreams::ast::{Item, UdFile, Value};
 use univdreams::translate::compile::{lower_any, parse};
-use univdreams::translate::decompile::decompile_container;
+use univdreams::translate::decompile::{container::looks_like_container, decompile_container};
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/testdata/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
@@ -98,6 +98,58 @@ fn ti_txt_round_trips() {
     let ast = round_trip(&fixture("wozmon-apple1.txt"), "titxt", None);
     let text = univdreams::ast::emit(&ast);
     assert!(text.contains("line_tail: \" \""), "{text}");
+}
+
+#[test]
+fn cyacd_rebuilds_flash_rows_without_conflating_arrays() {
+    use univdreams::format::cyacd::CyacdFile;
+
+    // Consecutive rows with different formatting and one bad checksum,
+    // then a different array and a repeated write to the original row.
+    let bytes = b"0A71119A0201\r\n:01010200030102A650\n:01010300030102a600\r\n:02010200030102A64F\n:01010200030102A650";
+    assert!(looks_like_container(bytes));
+    let mut ast = round_trip(bytes, "cyacd", None);
+    assert_eq!(ast.items.len(), 3);
+    let text = univdreams::ast::emit(&ast);
+    assert!(text.contains("silicon_id: 0xa71119a"), "{text}");
+    assert!(text.contains("checksum: 0x0"), "{text}");
+    let Some(Item::Section { items, .. }) = ast.items.first_mut() else {
+        panic!()
+    };
+    let Some(Item::Raw {
+        bytes: payload,
+        addr: 0x306,
+    }) = items.first_mut()
+    else {
+        panic!()
+    };
+    assert_eq!(payload.len(), 6);
+    payload[0] += 1;
+    payload[3] += 1;
+    let output = lower_any(&ast).unwrap();
+    let f = CyacdFile::parse(&output).unwrap();
+    assert_eq!(f.rows[0].checksum, 0x4f);
+    assert_eq!(f.rows[1].checksum, 0);
+    assert_eq!(f.rows[2].array, 2);
+    assert_eq!(f.rows[2].data[0], 1);
+    assert_eq!(f.rows[3].data[0], 1);
+    assert_eq!(f.rows[3].eol, "");
+}
+
+#[test]
+fn cyacd_rejects_partial_rows_and_invalid_overrides() {
+    let bytes = b"0A71119A0200\n:01010200030102A600";
+    let ast = round_trip(bytes, "cyacd", None);
+    let text = univdreams::ast::emit(&ast);
+    for (key, value) in [
+        ("len: 0x3", "len: 0x0"),
+        ("len: 0x3", "len: 0x2"),
+        ("index: 0x0", "index: 0x1"),
+    ] {
+        let bad = parse(&text.replace(key, value)).unwrap();
+        assert!(lower_any(&bad).is_err(), "{text}");
+    }
+    assert!(decompile_container(&bytes[..bytes.len() - 1], None).is_none());
 }
 
 #[test]

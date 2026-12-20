@@ -66,6 +66,7 @@ pub fn looks_like_container(bytes: &[u8]) -> bool {
         .copied()
         .find(|b| !b.is_ascii_whitespace() && ![0xEF, 0xBB, 0xBF].contains(b));
     matches!(first, Some(b':' | b'S' | b'@'))
+        || crate::format::cyacd::looks_like_cyacd(bytes)
         || bytes.starts_with(&crate::format::gzip::MAGIC)
         || bytes.starts_with(&crate::format::dtb::MAGIC.to_be_bytes())
         || bytes.starts_with(&crate::format::uimage::MAGIC.to_be_bytes())
@@ -259,6 +260,7 @@ const FORMATS: &[(&str, ParseFn)] = &[
     ("ihex", ihex),
     ("srec", srec),
     ("titxt", titxt),
+    ("cyacd", cyacd),
     ("lzma", firmware::lzma),
     ("fmap", fmap::fmap),
     ("uefi_image", uefi::image),
@@ -698,6 +700,72 @@ fn srec(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
     fields.push(field("records", entry_list(entries)));
     b.blob(&mut fields, "trailer", &f.trailer);
     add_segments(b, &segs);
+    Some(fields)
+}
+
+/// A run is consecutive, equal-sized rows in one flash array. Give
+/// each run its own part, even for repeated writes to the same rows.
+/// Offsets are relative to the array, including any ECC bytes.
+fn cyacd(bytes: &[u8], b: &mut Builder) -> Option<Vec<Field>> {
+    use crate::format::cyacd::CyacdFile;
+    let f = CyacdFile::parse(bytes)?;
+    let case = most_common(
+        f.rows
+            .iter()
+            .map(|r| r.case)
+            .filter(|c| *c != Case::Neutral),
+        Case::Upper,
+    );
+    let eol = most_common(f.rows.iter().map(|r| r.eol), f.eol);
+    let mut fields = vec![
+        int("silicon_id", f.silicon_id),
+        int("silicon_rev", f.silicon_rev),
+        int("checksum_type", f.checksum_type),
+        field("case", Value::String(case.name().into())),
+        field("eol", Value::String(eol.into())),
+    ];
+    if f.case != Case::Neutral && f.case != case {
+        fields.push(field("header_case", Value::String(f.case.name().into())));
+    }
+    if f.eol != eol {
+        fields.push(field("header_eol", Value::String(f.eol.into())));
+    }
+    b.blob(&mut fields, "prefix", &f.prefix);
+    let mut runs = Vec::new();
+    for rows in f.rows.chunk_by(|a, b| {
+        a.array == b.array && a.row.checked_add(1) == Some(b.row) && a.data.len() == b.data.len()
+    }) {
+        let first = &rows[0];
+        let len = first.data.len() as u64;
+        let mut entry = vec![
+            int("array", first.array),
+            int("row", first.row),
+            int("len", len),
+        ];
+        let mut overrides = Vec::new();
+        let mut payload = Vec::new();
+        for (i, r) in rows.iter().enumerate() {
+            payload.extend_from_slice(&r.data);
+            let sum = (r.checksum != r.computed_checksum()).then_some(r.checksum);
+            let mut q = Vec::new();
+            quirks(&mut q, r.case, case, r.eol, eol, sum);
+            if !q.is_empty() {
+                q.insert(0, int("index", i as u64));
+                overrides.push(q);
+            }
+        }
+        if !overrides.is_empty() {
+            entry.push(field("overrides", entry_list(overrides)));
+        }
+        b.part(
+            &format!("segment_{}", runs.len()),
+            u64::from(first.row) * len,
+            &payload,
+        );
+        runs.push(entry);
+    }
+    fields.push(field("rows", entry_list(runs)));
+    b.blob(&mut fields, "trailer", &f.trailer);
     Some(fields)
 }
 
