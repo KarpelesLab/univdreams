@@ -681,7 +681,7 @@ fn phase1_unit_register_watchpoints_fire_at_every_armed_rva() {
     sb.cpu
         .push32(
             &mut sb.mmu,
-            univdreams::emulator::emulator::isa_int::RET_SENTINEL,
+            univdreams::emulator::emulator::cpu::RET_SENTINEL,
         )
         .unwrap();
     sb.cpu.regs.eip = code;

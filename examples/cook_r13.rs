@@ -137,7 +137,10 @@ fn setup(dll: &[u8], cookie: &[u8]) -> Cook {
     if std::env::var_os("COOK_TRACK").is_some() {
         sb.cpu.enable_visited_eip_tracking();
     }
-    println!("x87 control word at sandbox start: {:#06x}", sb.cpu.fpu_cw);
+    println!(
+        "x87 control word at sandbox start: {:#06x}",
+        sb.cpu.fpu_cw()
+    );
     let img = sb.load("cook.dll", dll).expect("load cook.dll");
     assert_eq!(img.image_base, IB, "image relocated");
     let r = sb.call_dll_main(&img, DLL_PROCESS_ATTACH).expect("DllMain");
@@ -589,7 +592,7 @@ fn mode_cw(flags: u32) {
     let (dll, cookie, pk) = load_inputs();
     let mut c = setup(&dll, &cookie);
     let out = outdir();
-    let cw_after_init = c.sb.cpu.fpu_cw;
+    let cw_after_init = c.sb.cpu.fpu_cw();
     let mut pcm_all = Vec::new();
     let mut ok = 0;
     // count entries into the gain-control block processor 0x2fe0 and the
@@ -617,7 +620,7 @@ fn mode_cw(flags: u32) {
         }
         pcm_all.extend_from_slice(&pcm);
     }
-    let cw_end = c.sb.cpu.fpu_cw;
+    let cw_end = c.sb.cpu.fpu_cw();
     let visited = c.sb.cpu.take_visited_eips();
     let in_text = visited
         .iter()

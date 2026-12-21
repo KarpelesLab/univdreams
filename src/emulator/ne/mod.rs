@@ -38,19 +38,31 @@ pub const WIN16_SEG_STRIDE: u32 = 0x0001_0000;
 /// imported entry points use this selector; its base is [`THUNK_BASE`],
 /// so the far target equals the registry thunk address and the run
 /// loop's `is_thunk` check fires.
-pub const IMPORT_SELECTOR: u16 = 0xF000;
+pub const IMPORT_SELECTOR: u16 = 0xF003;
 /// Selector for a synthetic PSP (Program Segment Prefix). `InitTask`
 /// hands this back in `ES`; the C startup reads the environment-segment
 /// selector at `PSP:0x2C` (left 0 → no environment) and the command
 /// tail at `PSP:0x80`.
-pub const PSP_SELECTOR: u16 = 0xF100;
+pub const PSP_SELECTOR: u16 = 0xF103;
 /// Linear base of the synthetic PSP window (just below the segment
 /// arena). One page is plenty for the 256-byte PSP.
 pub const PSP_BASE: u32 = 0x000F_0000;
 /// Selector token whose base is the CPU's `RET_SENTINEL`, pushed as the
 /// far-return target so a top-level `RETF` from the entry halts the run
 /// loop cleanly (mirrors how the PE path pushes `RET_SENTINEL`).
-pub const SENTINEL_SELECTOR: u16 = 0xFFF8;
+///
+/// These synthetic selectors are GDT selectors with RPL 3: Win16 code runs
+/// at privilege 3, and a `RETF` may only return to a selector whose RPL is
+/// at least that.
+pub const SENTINEL_SELECTOR: u16 = 0xFFFB;
+
+/// The selector the loader gives NE segment `segnum` (1-based): LDT entry
+/// `segnum` at RPL 3, the shape of selector Windows itself hands out, and
+/// one the protected-mode CPU can load.
+#[must_use]
+pub const fn ne_selector(segnum: u16) -> u16 {
+    (segnum << 3) | 7
+}
 
 /// Errors raised while loading an NE module.
 #[derive(Debug, thiserror::Error)]
@@ -74,18 +86,20 @@ pub enum NeLoadError {
 #[non_exhaustive]
 pub struct NeImage {
     pub module_name: String,
-    /// Entry point as a far `CS:IP` (CS is the 1-based segment number,
-    /// which doubles as the selector token).
+    /// Entry point as a far `CS:IP` (CS is the entry segment's selector,
+    /// see [`ne_selector`]).
     pub entry_cs: u16,
     pub entry_ip: u16,
     /// Initial stack `SS:SP` from the NE header.
     pub init_ss: u16,
     pub init_sp: u16,
-    /// 1-based segment number of the automatic data segment (DGROUP).
+    /// Selector of the automatic data segment (DGROUP), 0 if none.
     pub auto_data: u16,
     /// `selector → linear base` mappings to install on the CPU
     /// (segment windows plus the import-thunk window).
     pub selectors: Vec<(u16, u32)>,
+    /// The selectors in [`Self::selectors`] that are code segments.
+    pub code_selectors: Vec<u16>,
     /// Imported `(module, "@ordinal")` references the loader pointed at
     /// fail-soft thunks — surfaced for the monitor report.
     pub unresolved: Vec<(String, String)>,
@@ -107,6 +121,7 @@ pub fn load_ne(
     let h = &ne.header;
 
     let mut selectors: Vec<(u16, u32)> = Vec::new();
+    let mut code_selectors: Vec<u16> = Vec::new();
 
     // 1) Map + populate each segment's 64 KiB window.
     for (i, seg) in ne.segments.iter().enumerate() {
@@ -130,10 +145,14 @@ pub fn load_ne(
                     detail: t.to_string(),
                 })?;
         }
-        selectors.push((segnum, base));
+        selectors.push((ne_selector(segnum), base));
+        if !seg.is_data() {
+            code_selectors.push(ne_selector(segnum));
+        }
     }
     // The import-thunk window shares the registry's THUNK_BASE region.
     selectors.push((IMPORT_SELECTOR, THUNK_BASE));
+    code_selectors.push(IMPORT_SELECTOR);
 
     // Synthetic PSP: one zeroed page. `PSP:0x2C` (environment selector)
     // stays 0 so the C startup's environment walk is skipped; the
@@ -159,12 +178,17 @@ pub fn load_ne(
 
     Ok(NeImage {
         module_name: ne.module_name().unwrap_or("?").to_string(),
-        entry_cs: (h.cs_ip >> 16) as u16,
+        entry_cs: ne_selector((h.cs_ip >> 16) as u16),
         entry_ip: (h.cs_ip & 0xFFFF) as u16,
-        init_ss: (h.ss_sp >> 16) as u16,
+        init_ss: ne_selector((h.ss_sp >> 16) as u16),
         init_sp: (h.ss_sp & 0xFFFF) as u16,
-        auto_data: h.auto_data_seg,
+        auto_data: if h.auto_data_seg == 0 {
+            0
+        } else {
+            ne_selector(h.auto_data_seg)
+        },
         selectors,
+        code_selectors,
         unresolved,
     })
 }
@@ -219,12 +243,12 @@ fn apply_segment_relocs(
                     // table the startup walks via `call far`).
                     let ordinal = u16::from_le_bytes([record[6], record[7]]);
                     match ne.entries.iter().find(|e| e.ordinal == ordinal) {
-                        Some(e) => Some((u16::from(e.segment), e.offset)),
+                        Some(e) => Some((ne_selector(u16::from(e.segment)), e.offset)),
                         None => continue,
                     }
                 } else {
                     let off = u16::from_le_bytes([record[6], record[7]]);
-                    Some((u16::from(seg), off))
+                    Some((ne_selector(u16::from(seg)), off))
                 }
             }
             SRC_IMPORT_ORDINAL => {

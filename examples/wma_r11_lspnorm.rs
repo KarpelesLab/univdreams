@@ -70,7 +70,7 @@ fn main() {
     let mut sb = Sandbox::new();
     sb.cpu.set_instr_limit(u64::MAX / 2);
     sb.host.instruction_budget = Some(u64::MAX / 2);
-    sb.cpu.fpu_cw = cw0;
+    sb.cpu.set_fpu_cw(cw0);
     let (img, _) = sb.load_fail_soft("WMADMOD.DLL", &bytes).unwrap();
     assert_eq!(img.image_base, IB);
     sb.call_dll_main(&img, DLL_PROCESS_ATTACH).unwrap();
@@ -182,6 +182,6 @@ fn main() {
         let evs: String = ev.iter().map(|x| format!("{x:08x}")).collect();
         writeln!(f, "{t},{cb},{sbnd},{fls},{g},{},{evs}", rs.join(":")).unwrap();
     }
-    writeln!(meta, "trials={trials}\ncw_after={:#06x}", sb.cpu.fpu_cw).unwrap();
+    writeln!(meta, "trials={trials}\ncw_after={:#06x}", sb.cpu.fpu_cw()).unwrap();
     eprintln!("done: {trials} trials; meta in {:?}", out);
 }

@@ -807,7 +807,7 @@ impl Sandbox {
         vfs: &mut crate::emulator::fsmount::MountTable,
     ) -> Result<i32, crate::emulator::Error> {
         use crate::emulator::emulator::Trap;
-        use crate::emulator::emulator::isa_int::StepOk;
+        use crate::emulator::emulator::cpu::StepOk;
         let abi = crate::emulator::linux::abi::I386Abi;
         let budget = self.host.instruction_budget.unwrap_or(u64::MAX);
         loop {
@@ -840,7 +840,7 @@ impl Sandbox {
         &mut self,
         vfs: &mut crate::emulator::fsmount::MountTable,
     ) -> Result<i32, crate::emulator::Error> {
-        use crate::emulator::emulator::isa_int::StepOk;
+        use crate::emulator::emulator::cpu::StepOk;
         use crate::emulator::emulator::{Cpu, Trap};
         use crate::emulator::linux::abi::{Amd64Abi, LinuxAbi, Sysno};
 
@@ -1148,7 +1148,7 @@ impl Sandbox {
         next_pid: &mut i32,
     ) -> i32 {
         use crate::emulator::emulator::Trap;
-        use crate::emulator::emulator::isa_int::StepOk;
+        use crate::emulator::emulator::cpu::StepOk;
         use crate::emulator::linux::abi::{Amd64Abi, LinuxAbi, Sysno};
         const CLONE_SETTLS: u64 = 0x0008_0000;
         const CLONE_THREAD: u64 = 0x0001_0000;
@@ -1242,7 +1242,7 @@ impl Sandbox {
         vfs: &mut crate::emulator::fsmount::MountTable,
     ) -> Result<i32, crate::emulator::Error> {
         use crate::emulator::emulator::Trap;
-        use crate::emulator::emulator::isa_int::StepOk;
+        use crate::emulator::emulator::cpu::StepOk;
         let abi = crate::emulator::linux::abi::Aarch64Abi;
         let budget = self.host.instruction_budget.unwrap_or(u64::MAX);
         let Some(cpu) = self.aarch64.as_mut() else {
@@ -2044,17 +2044,21 @@ impl Sandbox {
         &mut self,
         image: &crate::emulator::ne::NeImage,
     ) -> Result<u32, crate::emulator::Error> {
-        use crate::emulator::emulator::isa_int::{RET_SENTINEL, Seg};
+        use crate::emulator::emulator::cpu::{RET_SENTINEL, Seg};
         use crate::emulator::emulator::regs::Reg32;
 
         // Enter 16-bit segmented mode and install the selector table.
         self.cpu.set_code16(true);
         for &(sel, base) in &image.selectors {
-            self.cpu.define_selector(sel, base);
+            if image.code_selectors.contains(&sel) {
+                self.cpu.define_code_selector(sel, base);
+            } else {
+                self.cpu.define_selector(sel, base);
+            }
         }
         // Far-return sentinel selector → RET_SENTINEL linear address.
         self.cpu
-            .define_selector(crate::emulator::ne::SENTINEL_SELECTOR, RET_SENTINEL);
+            .define_code_selector(crate::emulator::ne::SENTINEL_SELECTOR, RET_SENTINEL);
 
         // Initial stack, then push a far-return sentinel (CS:IP) so a
         // top-level RETF halts the run loop.
@@ -3216,7 +3220,7 @@ pub fn load_dll_dynamic(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emulator::emulator::isa_int::RET_SENTINEL;
+    use crate::emulator::emulator::cpu::RET_SENTINEL;
     use crate::emulator::emulator::regs::Reg32;
     use crate::emulator::pe::test_image::build_minimal_dll;
 

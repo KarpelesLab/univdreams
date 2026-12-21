@@ -1,31 +1,17 @@
-//! The 32-bit x86 software interpreter.
+//! The guest CPUs and their memory.
 //!
-//! Three submodules:
-//!
-//! * [`mmu`] — flat 4 GiB virtual memory with R/W/X-permissioned
-//!   sparse pages.
-//! * [`regs`] — register file (eax..ebp + esp + eip + EFLAGS).
-//! * [`decode`] — i386 instruction decoder (REX-less; we run in
-//!   32-bit protected mode equivalent).
-//! * [`isa_int`] — i386 integer instruction executor + the
-//!   primary [`Cpu`] type.
-//!
-//! The interpreter is a `match` over decoded operations; no JIT,
-//! no host-CPU dependence. See `OxideAV/docs/winmf/winmf-emulator.md`
-//! §"The emulator" for the design rationale.
+//! * [`mmu`] — flat 4 GiB guest memory with R/W/X-permissioned
+//!   sparse pages, over an rsemu address space.
+//! * [`cpu`] — the x86 CPU (rsemu's x86 core, driven as a user-mode
+//!   guest), with [`regs`] its host-visible register file.
+//! * [`aarch64`] — the AArch64 CPU for Linux guests.
 
 pub mod aarch64;
-pub mod decode;
-pub mod isa_avx;
-pub mod isa_fpu;
-pub mod isa_int;
-pub mod isa_mmx;
-pub mod isa_sse;
-pub mod long64;
+pub mod cpu;
 pub mod mmu;
 pub mod regs;
 
-pub use isa_int::Cpu;
+pub use cpu::Cpu;
 pub use mmu::{Mmu, Perm, WatchEvent};
 pub use regs::{Flags, Regs};
 
@@ -65,24 +51,16 @@ pub enum Trap {
     DivideByZero { eip: u32 },
     /// Codec called a Win32 function we have not stubbed.
     UnresolvedImport { dll: String, name: String },
+    /// Any other processor exception the guest raised (`#GP` that is not
+    /// a privileged instruction, `#SS`, `#NP`, `#MF`, …), by vector.
+    Exception {
+        vector: u8,
+        error_code: Option<u32>,
+        eip: u32,
+    },
     /// Instruction limit exceeded — guards against runaway
     /// loops.
     InstructionLimitExceeded { eip: u32, count: u64 },
-    /// MMX opcode in the recognised opcode-map slots
-    /// (`0F 60..6F`, `0F 70..7F`, `0F D0..FF`) that is decoded as
-    /// MMX but not yet semantically implemented.
-    ///
-    /// Round 7 routes the MMX opcode space here; round 8 drains
-    /// it opcode-by-opcode. The trap carries the full 2-byte
-    /// opcode (`0F xx`) packed into `opcode`, the EIP of the
-    /// `0F` byte, and a short SDM-derived `mnemonic_hint`
-    /// (`"PADDB"`, `"MOVQ MMX"`, `"PXOR"`, …) so the trap log
-    /// reads as a concrete to-do list.
-    UnimplementedMmx {
-        eip: u32,
-        opcode: u32,
-        mnemonic_hint: &'static str,
-    },
 }
 
 impl core::fmt::Display for Trap {
@@ -111,20 +89,20 @@ impl core::fmt::Display for Trap {
             }
             Trap::Syscall { pc } => write!(f, "unhandled syscall gate at pc={pc:#018x}"),
             Trap::DivideByZero { eip } => write!(f, "divide-by-zero at eip={eip:#010x}"),
+            Trap::Exception {
+                vector,
+                error_code,
+                eip,
+            } => match error_code {
+                Some(e) => write!(f, "exception {vector} (error {e:#x}) at eip={eip:#010x}"),
+                None => write!(f, "exception {vector} at eip={eip:#010x}"),
+            },
             Trap::UnresolvedImport { dll, name } => {
                 write!(f, "unresolved import {dll}!{name}")
             }
             Trap::InstructionLimitExceeded { eip, count } => write!(
                 f,
                 "instruction limit exceeded at eip={eip:#010x} after {count} instructions"
-            ),
-            Trap::UnimplementedMmx {
-                eip,
-                opcode,
-                mnemonic_hint,
-            } => write!(
-                f,
-                "unimplemented MMX opcode {opcode:#06x} ({mnemonic_hint}) at eip={eip:#010x}"
             ),
         }
     }

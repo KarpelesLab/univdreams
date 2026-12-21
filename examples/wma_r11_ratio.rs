@@ -98,7 +98,7 @@ fn main() {
     sb.cpu.set_instr_limit(u64::MAX / 2);
     sb.host.instruction_budget = Some(u64::MAX / 2);
     sb.cpu.register_snapshots_cap = 50_000_000;
-    sb.cpu.fpu_cw = cw0;
+    sb.cpu.set_fpu_cw(cw0);
     let (img, _unres) = sb.load_fail_soft("WMADMOD.DLL", &bytes).expect("load");
     assert_eq!(img.image_base, IB);
     sb.call_dll_main(&img, DLL_PROCESS_ATTACH).expect("DllMain");
@@ -212,7 +212,7 @@ fn main() {
         }
         pcm.write_all(&buf).unwrap();
     }
-    writeln!(meta, "cw_after={:#06x}", sb.cpu.fpu_cw).unwrap();
+    writeln!(meta, "cw_after={:#06x}", sb.cpu.fpu_cw()).unwrap();
     let regs = std::mem::take(&mut sb.cpu.register_snapshots);
     let (pv, dumps) = sb.cpu.take_snapshot_probes();
     let mut dump_by = std::collections::BTreeMap::new();

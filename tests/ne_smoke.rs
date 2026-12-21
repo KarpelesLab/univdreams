@@ -42,7 +42,7 @@ fn sitex10_reaches_first_win16_call() {
     );
     assert_eq!(image.module_name, "SITEX10");
     // Entry CS:IP matches the NE header (seg 1, offset 0x3986).
-    assert_eq!(image.entry_cs, 1);
+    assert_eq!(image.entry_cs, univdreams::emulator::ne::ne_selector(1));
     assert_eq!(image.entry_ip, 0x3986);
 
     // Driving the entry executes the MFC / C-runtime startup through

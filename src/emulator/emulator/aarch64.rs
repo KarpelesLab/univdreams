@@ -9,7 +9,7 @@
 //! Out of scope (added only if a target needs them): NEON/SIMD, atomics
 //! (LDXR/STXR), the full system-register space (only `TPIDR_EL0` for TLS).
 
-use super::isa_int::StepOk;
+use super::cpu::StepOk;
 use super::{Mmu, Trap};
 
 /// Default per-program instruction budget (mirrors the x86 `Cpu`).

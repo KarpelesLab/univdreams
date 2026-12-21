@@ -135,7 +135,7 @@ fn main() {
     sb.cpu.set_instr_limit(u64::MAX / 2);
     sb.host.instruction_budget = Some(u64::MAX / 2);
     sb.cpu.register_snapshots_cap = 50_000_000;
-    sb.cpu.fpu_cw = cw0;
+    sb.cpu.set_fpu_cw(cw0);
     let (img, unresolved) = sb.load_fail_soft("WMADMOD.DLL", &bytes).expect("load");
     eprintln!(
         "loaded at {:#x}; {} fail-soft imports: {:?}",
@@ -147,7 +147,7 @@ fn main() {
     let r = sb.call_dll_main(&img, DLL_PROCESS_ATTACH).expect("DllMain");
     eprintln!(
         "DllMain -> {r:#x}; fpu_cw after DllMain = {:#06x}",
-        sb.cpu.fpu_cw
+        sb.cpu.fpu_cw()
     );
 
     // --- open ------------------------------------------------------------
@@ -369,7 +369,7 @@ fn main() {
     let mut pcm = std::fs::File::create(out.join("pcm.raw")).unwrap();
     let mut log = std::fs::File::create(out.join("packets.log")).unwrap();
     writeln!(log, "packet,rc,consumed,written,extra,instr").unwrap();
-    let cw_before = sb.cpu.fpu_cw;
+    let cw_before = sb.cpu.fpu_cw();
     let t0 = std::time::Instant::now();
     let mut total_written = 0u64;
     for p in 0..n_packets {
@@ -436,7 +436,7 @@ fn main() {
             total_written += written as u64;
         }
     }
-    let cw_after = sb.cpu.fpu_cw;
+    let cw_after = sb.cpu.fpu_cw();
     eprintln!(
         "decoded {n_packets} packets, {total_written} PCM bytes, {} instructions, {:.1}s; fpu_cw before={cw_before:#06x} after={cw_after:#06x}",
         sb.cpu.instr_count,

@@ -54,7 +54,7 @@ fn main() {
         let mut sb = Sandbox::new();
         sb.cpu.set_instr_limit(u64::MAX / 2);
         sb.host.instruction_budget = Some(u64::MAX / 2);
-        sb.cpu.fpu_cw = cw0;
+        sb.cpu.set_fpu_cw(cw0);
         let (img, _unres) = sb.load_fail_soft("WMADMOD.DLL", &bytes).expect("load");
         assert_eq!(img.image_base, IB);
         sb.call_dll_main(&img, DLL_PROCESS_ATTACH).expect("DllMain");
@@ -82,7 +82,7 @@ fn main() {
             .collect();
         let (ver, spb, sr, ch, avg, ba, f2) = (v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
         if n > 0 && n % 32 == 0 {
-            assert_eq!(sb.cpu.fpu_cw, cw0, "module wrote the x87 control word");
+            assert_eq!(sb.cpu.fpu_cw(), cw0, "module wrote the x87 control word");
             sb = fresh();
         }
         let state = call(&mut sb, IB + 0x78b0, &[]).expect("alloc_state");
@@ -108,11 +108,11 @@ fn main() {
         };
         let cut = g(&sb, 0x3fc);
         writeln!(out, "{ver},{spb},{sr},{ch},{avg},{ba},{f2:#06x},{rc},{},{cut:#010x},{:.9},{},{:#010x},{:#010x},{},{},{},{:#06x}",
-            g(&sb, 0x7c), f32::from_bits(cut), g(&sb, 0x54), g(&sb, 0x80), g(&sb, 0x84), g(&sb, 0x384), g(&sb, 0x364), g(&sb, 0x408), sb.cpu.fpu_cw).unwrap();
+            g(&sb, 0x7c), f32::from_bits(cut), g(&sb, 0x54), g(&sb, 0x80), g(&sb, 0x84), g(&sb, 0x384), g(&sb, 0x364), g(&sb, 0x408), sb.cpu.fpu_cw()).unwrap();
         n += 1;
     }
     eprintln!(
         "{n} configurations opened; fpu_cw at end = {:#06x}",
-        sb.cpu.fpu_cw
+        sb.cpu.fpu_cw()
     );
 }

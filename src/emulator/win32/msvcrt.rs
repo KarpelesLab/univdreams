@@ -1131,8 +1131,8 @@ fn stub_ftol(
     // Read ST(0) and pop the x87 stack.  The pop is mandatory:
     // codecs that follow the documented ABI rely on the post-call
     // stack depth being one less than the pre-call depth.
-    let f = cpu.fpu.st(0);
-    let _ = cpu.fpu.pop();
+    let f = cpu.fpu_st(0);
+    let _ = cpu.fpu_pop();
 
     // Truncate toward zero with saturation envelope.
     let v: i32 = if f.is_nan() {
@@ -1254,12 +1254,12 @@ fn stub_ci_pow(
     // Per the x87 stack ordering: top-of-stack is the *last*
     // pushed value.  Caller emitted FLD base; FLD exp; so
     // ST(0) = exp and ST(1) = base.  Pop `exp` first.
-    let exp = cpu.fpu.st(0);
-    let _ = cpu.fpu.pop();
-    let base = cpu.fpu.st(0);
-    let _ = cpu.fpu.pop();
+    let exp = cpu.fpu_st(0);
+    let _ = cpu.fpu_pop();
+    let base = cpu.fpu_st(0);
+    let _ = cpu.fpu_pop();
     let result = base.powf(exp);
-    cpu.fpu.push(result);
+    cpu.fpu_push(result);
     Ok(0)
 }
 
@@ -1522,9 +1522,9 @@ fn stub_ci_sqrt(
     _state: &mut HostState,
     _registry: &mut Registry,
 ) -> Result<u32, Win32Error> {
-    let x = cpu.fpu.st(0);
-    let _ = cpu.fpu.pop();
-    cpu.fpu.push(x.sqrt());
+    let x = cpu.fpu_st(0);
+    let _ = cpu.fpu_pop();
+    cpu.fpu_push(x.sqrt());
     Ok(0)
 }
 
@@ -1719,9 +1719,9 @@ fn stub_ceil(
     _state: &mut HostState,
     _registry: &mut Registry,
 ) -> Result<u32, Win32Error> {
-    let x = cpu.fpu.st(0);
-    let _ = cpu.fpu.pop();
-    cpu.fpu.push(x.ceil());
+    let x = cpu.fpu_st(0);
+    let _ = cpu.fpu_pop();
+    cpu.fpu_push(x.ceil());
     Ok(0)
 }
 
@@ -1732,9 +1732,9 @@ fn stub_ci_cos(
     _state: &mut HostState,
     _registry: &mut Registry,
 ) -> Result<u32, Win32Error> {
-    let x = cpu.fpu.st(0);
-    let _ = cpu.fpu.pop();
-    cpu.fpu.push(x.cos());
+    let x = cpu.fpu_st(0);
+    let _ = cpu.fpu_pop();
+    cpu.fpu_push(x.cos());
     Ok(0)
 }
 
@@ -1745,9 +1745,9 @@ fn stub_ci_sin(
     _state: &mut HostState,
     _registry: &mut Registry,
 ) -> Result<u32, Win32Error> {
-    let x = cpu.fpu.st(0);
-    let _ = cpu.fpu.pop();
-    cpu.fpu.push(x.sin());
+    let x = cpu.fpu_st(0);
+    let _ = cpu.fpu_pop();
+    cpu.fpu_push(x.sin());
     Ok(0)
 }
 
@@ -1758,9 +1758,9 @@ fn stub_ci_log(
     _state: &mut HostState,
     _registry: &mut Registry,
 ) -> Result<u32, Win32Error> {
-    let x = cpu.fpu.st(0);
-    let _ = cpu.fpu.pop();
-    cpu.fpu.push(x.ln());
+    let x = cpu.fpu_st(0);
+    let _ = cpu.fpu_pop();
+    cpu.fpu_push(x.ln());
     Ok(0)
 }
 
@@ -2484,7 +2484,7 @@ fn stub_setlocale(
 mod tests {
     use super::*;
     #[allow(unused_imports)]
-    use crate::emulator::emulator::isa_int::RET_SENTINEL;
+    use crate::emulator::emulator::cpu::RET_SENTINEL;
     use crate::emulator::emulator::mmu::Perm;
     #[allow(unused_imports)]
     use crate::emulator::emulator::regs::Reg32;

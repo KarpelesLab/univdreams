@@ -249,7 +249,7 @@ fn parity8(b: u8) -> bool {
 /// x86 register file. The 32-bit `gp`/`eip` back the 16/32-bit modes; the
 /// `gp64`/`rip` fields back the amd64 long-mode path (kept separate so the
 /// 32-bit interpreter is untouched).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Regs {
     pub gp: [u32; 8], // indexed by Reg32

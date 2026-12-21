@@ -243,11 +243,10 @@ fn main() {
             .ic_decompress(hic, 0, &in_bih, &frame, &out_bih, cap)
             .expect("ICDecompress");
         eprintln!(
-            "[r27] frame {k} ({} bytes): ICDecompress = {} ; instr_count={} cpuid_count={}",
+            "[r27] frame {k} ({} bytes): ICDecompress = {} ; instr_count={}",
             frame.len(),
             rc as i32,
             sb.cpu.instr_count,
-            sb.cpu.cpuid_dispatch_count
         );
         writeln!(
             snaps_out,

@@ -30,7 +30,7 @@ cmp testdata/hello-clang-macho-x86_64 /tmp/hello.rebuilt
 - **Native code.** The x86 lifter recovers expressions, stack variables, calls, branches, loops and switches. DWARF supplies typed signatures where available. On x86 ELF and PE files, `#[inferred]` marks signatures estimated from register and stack accesses. The [source language guide](docs/source-language.md#inferred-x86-signatures) explains how to read them.
 - **Firmware.** The default `sleigh` feature embeds processor specifications for disassembly. The CLI can recognise CPUs and estimate load addresses in headerless images. Containers expose individual payloads as nested sections.
 - **Large inputs.** The parser reads tokens on demand. For immediate compilation, `ud compile` uses `parse_for_lowering` to combine the bytes of eligible functions made entirely of pinned assembly. Use `parse` to keep instruction text and individual statements for editing or inspection.
-- **Validation.** CI runs tests, rustfmt, Clippy, documentation builds and a Rust 1.89 compatibility check. The [browser playground](https://karpeleslab.github.io/univdreams/) runs the WebAssembly build.
+- **Validation.** CI runs tests, rustfmt, Clippy, documentation builds and a Rust 1.95 compatibility check. The [browser playground](https://karpeleslab.github.io/univdreams/) runs the WebAssembly build.
 
 The [roadmap](docs/roadmap.md) tracks remaining work, including composite types, broader runtime signatures and length-changing native edits. Preserve an original binary when editing signed files. The compiler retains existing signature bytes and cannot regenerate a valid signature for changed code.
 

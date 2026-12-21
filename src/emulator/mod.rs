@@ -1,14 +1,19 @@
-//! Pure-Rust 32-bit x86 emulator + PE loader + Video for Windows
-//! host. Lets oxideav delegate decoding (and eventually encoding)
-//! to legitimately-licensed Windows codec DLLs on any platform.
+//! x86 / AArch64 user-mode emulator + PE / NE / ELF loaders + Win16,
+//! Win32 and Linux hosts. Lets oxideav delegate decoding (and eventually
+//! encoding) to legitimately-licensed Windows codec DLLs on any platform.
+//!
+//! The CPUs are rsemu's cores ([`rsemu_cpu_x86`] for x86 in 16-bit
+//! protected, flat 32-bit and long mode), driven as level-3 guests:
+//! every software interrupt, system call and fault leaves the core and
+//! is serviced here. The history below records how the hosts grew; the
+//! in-tree interpreter it mentions has since been replaced.
 //!
 //! **Round 1 — "Load + DllMain + clean exit".** The crate ships:
 //!
 //! * [`emulator::mmu`] — flat 4 GiB virtual address space, sparse
 //!   4 KiB pages with R/W/X permission bits.
-//! * [`emulator::regs`], [`emulator::decode`], [`emulator::isa_int`]
-//!   — i386 register file, instruction decoder, executor for the
-//!   integer base ISA.
+//! * [`emulator::cpu`], [`emulator::regs`] — the x86 CPU and its
+//!   host-visible register file.
 //! * [`pe`] — PE32-only loader: DOS + PE header parse, section
 //!   mapping into the MMU, base relocation, IAT resolution against
 //!   the Win32 stub registry, export-by-name lookup.
@@ -150,18 +155,9 @@
 //!   sentinel check. While here,
 //!   `ICM_DECOMPRESS_GET_FORMAT` corrected from
 //!   `0x4008` → `0x400A`.
-//! * **Part B — MMX scaffolding** for round 8.
-//!   [`emulator::Cpu`] grows an `mmx: [u64; 8]` register file
-//!   (`mm0..mm7`, per Intel SDM Vol. 1 §9.2.1). A new
-//!   [`emulator::Trap::UnimplementedMmx`] variant carries the
-//!   2-byte opcode + EIP + an SDM-derived mnemonic hint
-//!   (`"PADDB MMX"`, `"PXOR MMX"`, `"EMMS"`, …). The
-//!   `0x0F 0x60..0x6F`, `0x0F 0x70..0x7F`, and
-//!   `0x0F 0xD0..0xFF` opcode blocks (per SDM Vol. 2
-//!   Appendix A Table A-3) now route through
-//!   `emulator::isa_int::dispatch_mmx` to the structured trap
-//!   instead of the generic `UndefinedOpcode`. Round 8 reads
-//!   the trap log to land MMX semantics opcode-by-opcode.
+//! * **Part B — MMX scaffolding** for round 8 (the in-tree
+//!   interpreter's MMX register file and its structured trap for
+//!   not-yet-implemented MMX opcodes; MMX is now the CPU core's).
 //!
 //! **Round 18 — `trace` Cargo feature.** Resolves the planned
 //! "trace mode" milestone documented in

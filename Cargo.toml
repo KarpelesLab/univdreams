@@ -2,7 +2,7 @@
 name = "univdreams"
 version = "0.7.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.95"
 description = "Byte-identical binary <-> source round-tripping: binary formats, multi-arch decode/encode, a .ud decompiler/compiler, and an x86 emulator with Win16/Win32/Linux hosts."
 license = "MIT"
 repository = "https://github.com/KarpelesLab/univdreams"
@@ -56,6 +56,12 @@ iced-x86 = { version = "1", default-features = false, features = [
 # Read MSI compound-document tables / CAB archives for the emulator's msiexec.
 msi = "0.10"
 cab = "0.6"
+# The emulator's CPU cores and guest memory: rsemu's x86 and AArch64 cores
+# over a level-3 (user-mode) address space.
+rsemu-core = { version = "0.2.9", default-features = false, features = ["std"] }
+rsemu-usermode = "0.2.5"
+rsemu-cpu-x86 = "0.4.6"
+rsemu-float = { version = "0.2.4", default-features = false }
 # Well-known EVM function / event / error signatures for the decompiler.
 evmabiless = { version = "0.1.17", default-features = false, features = ["signatures"] }
 # cli

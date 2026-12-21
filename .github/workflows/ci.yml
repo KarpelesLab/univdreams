@@ -77,17 +77,17 @@ jobs:
       - run: cargo test --features script
 
   msrv:
-    name: MSRV (Rust 1.89)
+    name: MSRV (Rust 1.95)
     runs-on: ubuntu-latest
     # Keep this pin in sync with `rust-version` in Cargo.toml. Compile-only:
     # guards against using a std/library or language feature newer than the
     # declared minimum (behaviour is covered by the stable `test` job).
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@1.89
+      - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
         with:
           key: msrv
       # rust-toolchain.toml pins `stable`, which would otherwise win over
       # the toolchain installed above.
-      - run: cargo +1.89 check --all-targets --all-features
+      - run: cargo +1.95 check --all-targets --all-features

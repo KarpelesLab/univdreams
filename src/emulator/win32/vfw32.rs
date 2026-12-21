@@ -1592,7 +1592,7 @@ mod tests {
     use super::*;
     use crate::emulator::emulator::{
         Cpu,
-        isa_int::RET_SENTINEL,
+        cpu::RET_SENTINEL,
         mmu::{Mmu, Perm},
         regs::Reg32,
     };

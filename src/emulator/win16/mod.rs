@@ -27,7 +27,7 @@ use crate::emulator::win32::{HostState, Registry, Win32Error};
 const WIN16_HEAP_BASE: u32 = 0x0040_0000;
 /// First selector handed out for a `GlobalAlloc` block (avoids the
 /// segment numbers, HINSTANCE, import/PSP/sentinel selectors).
-const WIN16_HEAP_FIRST_SEL: u16 = 0x0200;
+const WIN16_HEAP_FIRST_SEL: u16 = 0x0203;
 /// Per-block window size: a Win16 selector addresses up to 64 KiB.
 const WIN16_HEAP_WINDOW: u32 = 0x0001_0000;
 
@@ -134,9 +134,9 @@ pub fn call_guest_far16(
     proc_off: u16,
     args: &[u16],
 ) -> Result<u32, crate::emulator::Error> {
-    use crate::emulator::emulator::isa_int::RET_SENTINEL;
+    use crate::emulator::emulator::cpu::RET_SENTINEL;
 
-    cpu.define_selector(crate::emulator::ne::SENTINEL_SELECTOR, RET_SENTINEL);
+    cpu.define_code_selector(crate::emulator::ne::SENTINEL_SELECTOR, RET_SENTINEL);
     for &a in args {
         cpu.push16(mmu, a)?;
     }
@@ -415,7 +415,7 @@ pub fn service_interrupt(num: u8, cpu: &mut Cpu, mmu: &mut Mmu, state: &mut Host
 /// to the [`crate::emulator::context::VirtualFs`] so an installer's extraction writes
 /// land where `--dump-vfs` can collect them.
 fn dos_int21(cpu: &mut Cpu, mmu: &mut Mmu, state: &mut HostState) {
-    use crate::emulator::emulator::isa_int::Seg;
+    use crate::emulator::emulator::cpu::Seg;
     let ah = cpu.regs.get8(Reg8::Ah);
     if std::env::var("UD_NE_DOS_DEBUG").is_ok() {
         eprintln!("DOS INT21 AH={ah:#04x}");
@@ -518,7 +518,7 @@ fn dos_int21(cpu: &mut Cpu, mmu: &mut Mmu, state: &mut HostState) {
 /// Build the linear address `DS:DX` points at, the canonical DOS
 /// pointer for path / buffer arguments to `INT 21h` services.
 fn dos_ds_dx_linear(cpu: &Cpu) -> u32 {
-    let ds = cpu.segment_selector(crate::emulator::emulator::isa_int::Seg::Ds);
+    let ds = cpu.segment_selector(crate::emulator::emulator::cpu::Seg::Ds);
     let dx = cpu.regs.get16(Reg16::Dx);
     cpu.far_to_linear(ds, dx)
 }
@@ -547,7 +547,7 @@ fn dos_open_or_create(cpu: &mut Cpu, mmu: &mut Mmu, state: &mut HostState, creat
     let path_lin = dos_ds_dx_linear(cpu);
     let path = read_dos_path(mmu, path_lin);
     if std::env::var("UD_NE_DOS_DEBUG").is_ok() {
-        let ds = cpu.segment_selector(crate::emulator::emulator::isa_int::Seg::Ds);
+        let ds = cpu.segment_selector(crate::emulator::emulator::cpu::Seg::Ds);
         let dx = cpu.regs.get16(Reg16::Dx);
         let al = cpu.regs.get8(Reg8::Al);
         eprintln!(
@@ -1237,7 +1237,7 @@ fn stub_catch(
     _state: &mut HostState,
     _registry: &mut Registry,
 ) -> Result<u32, Win32Error> {
-    use crate::emulator::emulator::isa_int::Seg;
+    use crate::emulator::emulator::cpu::Seg;
     let ret_off = cpu.stack_word(mmu, 0).unwrap_or(0);
     let ret_seg = cpu.stack_word(mmu, 2).unwrap_or(0);
     let buf_off = cpu.stack_word(mmu, 4).unwrap_or(0);
@@ -1271,7 +1271,7 @@ fn stub_throw(
     _state: &mut HostState,
     _registry: &mut Registry,
 ) -> Result<u32, Win32Error> {
-    use crate::emulator::emulator::isa_int::Seg;
+    use crate::emulator::emulator::cpu::Seg;
     // PASCAL: lpCatchBuf (SP+6), nThrowBack (SP+4).
     let throwback = cpu.stack_word(mmu, 4).unwrap_or(0);
     let buf_off = cpu.stack_word(mmu, 6).unwrap_or(0);
@@ -1554,7 +1554,7 @@ fn stub_create_dialog(
     let proc_sel = cpu.stack_word(mmu, 6).unwrap_or(0);
     let tmpl_off = cpu.stack_word(mmu, 10).unwrap_or(0);
     let tmpl_sel = cpu.stack_word(mmu, 12).unwrap_or(0);
-    let this_sel = cpu.segment_selector(crate::emulator::emulator::isa_int::Seg::Es);
+    let this_sel = cpu.segment_selector(crate::emulator::emulator::cpu::Seg::Es);
     let this_off = cpu.regs.get16(Reg16::Bx);
     let want = if tmpl_sel == 0 {
         crate::format::ne::ResId::Int(tmpl_off)
@@ -1607,7 +1607,7 @@ fn stub_dialog_box(
     // MFC's `CWnd::DoModal` keeps the dialog object (`this`) in ES:BX right
     // up to the `DialogBox` call; capture it so the drive path can attach
     // it to the synthetic HWND in MFC's handle map.
-    let this_sel = cpu.segment_selector(crate::emulator::emulator::isa_int::Seg::Es);
+    let this_sel = cpu.segment_selector(crate::emulator::emulator::cpu::Seg::Es);
     let this_off = cpu.regs.get16(Reg16::Bx);
 
     // Resolve the template id (integer resource or a name string).
@@ -2081,7 +2081,7 @@ mod tests {
         }
         mmu.store8(linear_base + path.len() as u32, 0).unwrap();
         cpu.define_selector(1, linear_base);
-        cpu.load_segment(crate::emulator::emulator::isa_int::Seg::Ds, 1);
+        cpu.load_segment(crate::emulator::emulator::cpu::Seg::Ds, 1);
         cpu.regs.set16(Reg16::Dx, 0);
     }
 

@@ -1895,7 +1895,7 @@ pub fn run_until_sentinel(
     registry: &mut Registry,
     state: &mut HostState,
 ) -> Result<(), crate::emulator::Error> {
-    use crate::emulator::emulator::isa_int::{RET_SENTINEL, StepOk};
+    use crate::emulator::emulator::cpu::{RET_SENTINEL, StepOk};
     // Reset the per-run instruction counter so analysis
     // front-ends can ask "how many did this top-level call
     // burn?" without subtracting from a stale snapshot.
@@ -2178,8 +2178,8 @@ fn emit_trap_event(cpu: &Cpu, mmu: &Mmu, err: &crate::emulator::Error) {
             crate::emulator::emulator::Trap::InstructionLimitExceeded { eip, .. } => {
                 ("InstructionLimitExceeded", *eip, None)
             }
-            crate::emulator::emulator::Trap::UnimplementedMmx { eip, opcode, .. } => {
-                ("UnimplementedMmx", *eip, Some(*opcode))
+            crate::emulator::emulator::Trap::Exception { eip, vector, .. } => {
+                ("Exception", *eip, Some(u32::from(*vector)))
             }
             // 64-bit syscall gate (Linux personality); truncated to the
             // 32-bit eip slot this i386 trace record carries.
@@ -2222,7 +2222,7 @@ pub fn call_guest(
     target_va: u32,
     args: &[u32],
 ) -> Result<u32, crate::emulator::Error> {
-    use crate::emulator::emulator::isa_int::RET_SENTINEL;
+    use crate::emulator::emulator::cpu::RET_SENTINEL;
     use crate::emulator::emulator::regs::Reg32;
     // Top-level host re-entries: the bootstrap thread always has a
     // ready quantum and a cleared exit/wait state. Without this,

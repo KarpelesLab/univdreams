@@ -4108,7 +4108,7 @@ fn stub_create_thread(
     state: &mut HostState,
     _registry: &mut Registry,
 ) -> Result<u32, Win32Error> {
-    use crate::emulator::emulator::isa_int::RET_SENTINEL;
+    use crate::emulator::emulator::cpu::RET_SENTINEL;
     use crate::emulator::sched::{ThreadStatus, WaitObject};
     const CREATE_SUSPENDED: u32 = 0x0000_0004;
     let _attrs = arg_dword(cpu, mmu, 0).map_err(|t| trap_to_win32("CreateThread", t))?;
@@ -5972,7 +5972,7 @@ fn try_spawn_child_pe(
     target_path: &str,
     cmd: &str,
 ) -> Option<(u32, u32)> {
-    use crate::emulator::emulator::isa_int::RET_SENTINEL;
+    use crate::emulator::emulator::cpu::RET_SENTINEL;
     use crate::emulator::emulator::mmu::Perm;
     use crate::emulator::pe;
     use crate::emulator::sched::ThreadStatus;
