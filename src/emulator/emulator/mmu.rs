@@ -745,3 +745,189 @@ impl core::fmt::Debug for Mmu {
             .finish()
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn perm_or_and_contains_compose() {
+        let rw = Perm::R | Perm::W;
+        assert!(rw.contains(Perm::R));
+        assert!(rw.contains(Perm::W));
+        assert!(!rw.contains(Perm::X));
+        assert_eq!(rw.bits(), 0b011);
+    }
+
+    #[test]
+    fn fresh_mmu_has_no_mapped_pages() {
+        let mmu = Mmu::new();
+        assert!(!mmu.is_mapped(0));
+        assert!(!mmu.is_mapped(0x1000));
+        assert!(!mmu.is_mapped(0xFFFF_F000));
+    }
+
+    #[test]
+    fn map_marks_page_present() {
+        let mut mmu = Mmu::new();
+        mmu.map(0x1000, PAGE_SIZE as u32, Perm::R | Perm::W);
+        assert!(mmu.is_mapped(0x1000));
+        assert!(mmu.is_mapped(0x1FFF));
+        assert!(!mmu.is_mapped(0x2000));
+    }
+
+    #[test]
+    fn store_and_load_roundtrip_within_page() {
+        let mut mmu = Mmu::new();
+        mmu.map(0x1000, PAGE_SIZE as u32, Perm::R | Perm::W);
+        mmu.store16(0x1000, 0xCAFE).unwrap();
+        assert_eq!(mmu.load16(0x1000).unwrap(), 0xCAFE);
+    }
+
+    #[test]
+    fn store32_load32_roundtrip_little_endian() {
+        let mut mmu = Mmu::new();
+        mmu.map(0x2000, PAGE_SIZE as u32, Perm::R | Perm::W);
+        mmu.store32(0x2004, 0xDEAD_BEEF).unwrap();
+        assert_eq!(mmu.load8(0x2004).unwrap(), 0xEF);
+        assert_eq!(mmu.load8(0x2005).unwrap(), 0xBE);
+        assert_eq!(mmu.load8(0x2006).unwrap(), 0xAD);
+        assert_eq!(mmu.load8(0x2007).unwrap(), 0xDE);
+        assert_eq!(mmu.load32(0x2004).unwrap(), 0xDEAD_BEEF);
+    }
+
+    #[test]
+    fn watchpoint_records_overlapping_stores_only() {
+        let mut mmu = Mmu::new();
+        mmu.map(0x2000, PAGE_SIZE as u32, Perm::R | Perm::W);
+        mmu.dbg_eip = 0xCAFE;
+        mmu.add_watch(0x2010, 0x10); // watch [0x2010, 0x2020)
+
+        mmu.store32(0x2000, 0x1111_1111).unwrap(); // outside: ignored
+        mmu.store32(0x2010, 0xAAAA_AAAA).unwrap(); // hit #1
+        mmu.store16(0x2014, 0xBBBB).unwrap(); // hit #2
+        mmu.store8(0x2020, 0x33).unwrap(); // just past the end: ignored
+
+        let log = mmu.watch_log();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].seq, 1);
+        assert_eq!(log[0].addr, 0x2010);
+        assert_eq!(log[0].width, 4);
+        assert_eq!(log[0].value, 0xAAAA_AAAA);
+        assert_eq!(log[0].eip, 0xCAFE);
+        assert_eq!(log[1].seq, 2);
+        assert_eq!(log[1].addr, 0x2014);
+        assert_eq!(log[1].width, 2);
+        assert_eq!(log[1].value, 0xBBBB);
+    }
+
+    #[test]
+    fn watchpoint_cap_drops_excess_but_counts_them() {
+        let mut mmu = Mmu::new();
+        mmu.map(0x2000, PAGE_SIZE as u32, Perm::R | Perm::W);
+        mmu.add_watch(0x2000, 0x100);
+        mmu.set_watch_limit(3);
+        for i in 0..10u32 {
+            mmu.store8(0x2000 + i, i as u8).unwrap();
+        }
+        assert_eq!(mmu.watch_log().len(), 3);
+        assert_eq!(mmu.watch_dropped(), 7);
+    }
+
+    #[test]
+    fn store64_load64_roundtrip() {
+        let mut mmu = Mmu::new();
+        mmu.map(0x3000, PAGE_SIZE as u32, Perm::R | Perm::W);
+        mmu.store64(0x3000, 0x0123_4567_89AB_CDEF).unwrap();
+        assert_eq!(mmu.load64(0x3000).unwrap(), 0x0123_4567_89AB_CDEF);
+    }
+
+    #[test]
+    fn load_from_unmapped_page_traps_memory_fault() {
+        let mmu = Mmu::new();
+        match mmu.load8(0x1000) {
+            Err(Trap::MemoryFault { addr }) => assert_eq!(addr, 0x1000),
+            other => panic!("expected MemoryFault, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn store_to_non_w_page_traps_write_protect() {
+        let mut mmu = Mmu::new();
+        mmu.map(0x1000, PAGE_SIZE as u32, Perm::R); // R only
+        match mmu.store8(0x1000, 0x42) {
+            Err(Trap::WriteProtectFault { addr }) => assert_eq!(addr, 0x1000),
+            other => panic!("expected WriteProtectFault, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_from_non_r_page_traps_read_protect() {
+        let mut mmu = Mmu::new();
+        // X-only page: rare in practice, but exercises the perm
+        // check independently of the W bit.
+        mmu.map(0x1000, PAGE_SIZE as u32, Perm::X);
+        match mmu.load8(0x1000) {
+            Err(Trap::ReadProtectFault { addr }) => assert_eq!(addr, 0x1000),
+            other => panic!("expected ReadProtectFault, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fetch_x8_requires_x_bit() {
+        let mut mmu = Mmu::new();
+        mmu.map(0x1000, PAGE_SIZE as u32, Perm::R | Perm::W);
+        match mmu.fetch_x8(0x1000) {
+            Err(Trap::ExecuteProtectFault { addr }) => assert_eq!(addr, 0x1000),
+            other => panic!("expected ExecuteProtectFault, got {other:?}"),
+        }
+        mmu.map(0x1000, PAGE_SIZE as u32, Perm::R | Perm::X);
+        assert_eq!(mmu.fetch_x8(0x1000).unwrap(), 0);
+    }
+
+    #[test]
+    fn cross_page_store_checks_each_pages_permissions() {
+        let mut mmu = Mmu::new();
+        mmu.map(0x1000, PAGE_SIZE as u32, Perm::R | Perm::W);
+        mmu.map(0x2000, PAGE_SIZE as u32, Perm::R); // RO follower
+        // dword straddles the page boundary at 0x2000
+        match mmu.store32(0x1FFE, 0x1122_3344) {
+            Err(Trap::WriteProtectFault { addr }) => {
+                assert!(addr == 0x2000 || addr == 0x2001);
+            }
+            other => panic!("expected WriteProtectFault, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn write_initializer_bypasses_w_check() {
+        let mut mmu = Mmu::new();
+        // R+X page with no W — like a code section the loader is
+        // populating.
+        mmu.map(0x1000, PAGE_SIZE as u32, Perm::R | Perm::X);
+        mmu.write_initializer(0x1000, &[0x90, 0x90, 0xC3]).unwrap();
+        assert_eq!(mmu.load8(0x1000).unwrap(), 0x90);
+        assert_eq!(mmu.load8(0x1002).unwrap(), 0xC3);
+        // But the public write API still respects the bit.
+        assert!(matches!(
+            mmu.write(0x1000, &[0x00]),
+            Err(Trap::WriteProtectFault { .. })
+        ));
+    }
+
+    #[test]
+    fn map_idempotent_preserves_existing_bytes() {
+        let mut mmu = Mmu::new();
+        mmu.map(0x4000, PAGE_SIZE as u32, Perm::R | Perm::W);
+        mmu.store32(0x4000, 0xAABB_CCDD).unwrap();
+        mmu.map(0x4000, PAGE_SIZE as u32, Perm::R); // re-permission
+        assert_eq!(mmu.load32(0x4000).unwrap(), 0xAABB_CCDD);
+    }
+
+    #[test]
+    fn unaligned_load_works_within_page() {
+        let mut mmu = Mmu::new();
+        mmu.map(0x5000, PAGE_SIZE as u32, Perm::R | Perm::W);
+        mmu.store32(0x5001, 0x1234_5678).unwrap();
+        assert_eq!(mmu.load32(0x5001).unwrap(), 0x1234_5678);
+    }
+}

@@ -1375,3 +1375,145 @@ impl Cpu {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::emulator::emulator::regs::Reg16;
+
+    /// Code at `0x1000`, a stack at `0x4000..0x8000`, the sentinel pushed.
+    fn flat(code: &[u8]) -> (Cpu, Mmu) {
+        let mut mmu = Mmu::new();
+        mmu.map(0x1000, 0x1000, Perm::R | Perm::X);
+        mmu.map(0x4000, 0x4000, Perm::R | Perm::W);
+        mmu.write_initializer(0x1000, code).unwrap();
+        let mut cpu = Cpu::new();
+        cpu.regs.eip = 0x1000;
+        cpu.regs.set_esp(0x7FF0);
+        cpu.push32(&mut mmu, RET_SENTINEL).unwrap();
+        (cpu, mmu)
+    }
+
+    #[test]
+    fn runs_to_the_sentinel() {
+        // mov eax, 0x1234; add eax, 1; ret
+        let (mut cpu, mut mmu) = flat(&[0xB8, 0x34, 0x12, 0, 0, 0x83, 0xC0, 0x01, 0xC3]);
+        cpu.run(&mut mmu).unwrap();
+        assert_eq!(cpu.regs.get32(Reg32::Eax), 0x1235);
+        assert_eq!(cpu.regs.eip, RET_SENTINEL);
+        assert_eq!(cpu.instr_count, 3);
+    }
+
+    #[test]
+    fn host_register_writes_reach_the_guest() {
+        // add eax, ebx; ret
+        let (mut cpu, mut mmu) = flat(&[0x01, 0xD8, 0xC3]);
+        cpu.regs.set32(Reg32::Eax, 40);
+        cpu.regs.set32(Reg32::Ebx, 2);
+        cpu.run(&mut mmu).unwrap();
+        assert_eq!(cpu.regs.get32(Reg32::Eax), 42);
+    }
+
+    #[test]
+    fn software_interrupt_reports_the_vector_past_the_instruction() {
+        let (mut cpu, mut mmu) = flat(&[0xCD, 0x21, 0xC3]);
+        match cpu.step(&mut mmu) {
+            Err(Trap::SoftwareInterrupt { num: 0x21, eip }) => assert_eq!(eip, 0x1002),
+            other => panic!("expected INT 21h, got {other:?}"),
+        }
+        assert_eq!(cpu.regs.eip, 0x1002);
+    }
+
+    #[test]
+    fn unmapped_and_read_only_accesses_fault() {
+        // mov eax, [0x9000]
+        let (mut cpu, mut mmu) = flat(&[0xA1, 0x00, 0x90, 0, 0]);
+        assert_eq!(cpu.step(&mut mmu), Err(Trap::MemoryFault { addr: 0x9000 }));
+        assert_eq!(
+            cpu.regs.eip, 0x1000,
+            "a fault leaves eip at the instruction"
+        );
+        // mov [0x1800], eax — the code page is not writable.
+        let (mut cpu, mut mmu) = flat(&[0xA3, 0x00, 0x18, 0, 0]);
+        assert_eq!(
+            cpu.step(&mut mmu),
+            Err(Trap::WriteProtectFault { addr: 0x1800 })
+        );
+    }
+
+    #[test]
+    fn hlt_traps_as_privileged() {
+        let (mut cpu, mut mmu) = flat(&[0xF4]);
+        match cpu.step(&mut mmu) {
+            Err(Trap::PrivilegedOpcode {
+                mnemonic: "hlt", ..
+            }) => {}
+            other => panic!("expected a privileged hlt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cpuid_reports_mmx_without_sse() {
+        // xor eax, eax; inc eax; cpuid; ret
+        let (mut cpu, mut mmu) = flat(&[0x31, 0xC0, 0x40, 0x0F, 0xA2, 0xC3]);
+        cpu.run(&mut mmu).unwrap();
+        let edx = cpu.regs.get32(Reg32::Edx);
+        assert_ne!(edx & (1 << 23), 0, "MMX");
+        assert_eq!(edx & (1 << 25), 0, "no SSE");
+        assert_ne!(edx & (1 << 15), 0, "CMOV");
+    }
+
+    #[test]
+    fn x87_stack_round_trips_through_the_host() {
+        // fld1; fadd st0, st0; ret — then the host reads 2.0 back.
+        let (mut cpu, mut mmu) = flat(&[0xD9, 0xE8, 0xD8, 0xC0, 0xC3]);
+        cpu.run(&mut mmu).unwrap();
+        assert_eq!(cpu.fpu_st(0), 2.0);
+        assert_eq!(cpu.fpu_pop(), 2.0);
+        cpu.fpu_push(0.5);
+        assert_eq!(cpu.fpu_st(0), 0.5);
+        assert_eq!(cpu.fpu_cw(), 0x037F);
+    }
+
+    #[test]
+    fn win16_far_return_through_the_sentinel_selector() {
+        const CODE: u16 = (1 << 3) | 7;
+        const STACK: u16 = (2 << 3) | 7;
+        const SENTINEL: u16 = 0xFFFB;
+        let mut mmu = Mmu::new();
+        mmu.map(0x10_0000, 0x1_0000, Perm::R | Perm::W | Perm::X);
+        mmu.map(0x11_0000, 0x1_0000, Perm::R | Perm::W);
+        // mov ax, 0x1234; mov ds, cx; retf
+        mmu.write_initializer(0x10_0100, &[0xB8, 0x34, 0x12, 0x8E, 0xD9, 0xCB])
+            .unwrap();
+        let mut cpu = Cpu::new();
+        cpu.set_code16(true);
+        cpu.define_code_selector(CODE, 0x10_0000);
+        cpu.define_selector(STACK, 0x11_0000);
+        cpu.define_code_selector(SENTINEL, RET_SENTINEL);
+        cpu.set_ss_sp(STACK, 0xFFF0);
+        cpu.push16(&mut mmu, SENTINEL).unwrap();
+        cpu.push16(&mut mmu, 0).unwrap();
+        cpu.set_cs_ip(CODE, 0x100);
+        cpu.regs.set16(Reg16::Cx, STACK);
+        assert_eq!(cpu.regs.eip, 0x10_0100, "eip is linear in 16-bit mode");
+        cpu.run(&mut mmu).unwrap();
+        assert_eq!(cpu.regs.get16(Reg16::Ax), 0x1234);
+        assert_eq!(cpu.ds_selector(), STACK);
+        assert_eq!(cpu.seg_base(Seg::Ds), 0x11_0000);
+    }
+
+    #[test]
+    fn forked_memory_is_copy_on_write_for_guest_stores() {
+        // mov dword [0x4000], 7; ret
+        let (mut cpu, mut mmu) = flat(&[0xC7, 0x05, 0x00, 0x40, 0, 0, 7, 0, 0, 0, 0xC3]);
+        mmu.store32(0x4000, 1).unwrap();
+        let mut child = mmu.fork_copy();
+        let mut child_cpu = cpu.clone();
+        child_cpu.run(&mut child).unwrap();
+        assert_eq!(child.load32(0x4000).unwrap(), 7);
+        assert_eq!(mmu.load32(0x4000).unwrap(), 1, "the parent keeps its page");
+        cpu.run(&mut mmu).unwrap();
+        assert_eq!(mmu.load32(0x4000).unwrap(), 7);
+    }
+}

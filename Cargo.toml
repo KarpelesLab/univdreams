@@ -61,6 +61,7 @@ cab = "0.6"
 rsemu-core = { version = "0.2.9", default-features = false, features = ["std"] }
 rsemu-usermode = "0.2.5"
 rsemu-cpu-x86 = "0.4.6"
+rsemu-cpu-arm = { version = "0.4.14", features = ["cpu-arm-a64"] }
 rsemu-float = { version = "0.2.4", default-features = false }
 # Well-known EVM function / event / error signatures for the decompiler.
 evmabiless = { version = "0.1.17", default-features = false, features = ["signatures"] }
