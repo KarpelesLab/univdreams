@@ -8,6 +8,15 @@ Until we hit `1.0.0`, minor-version bumps signal intentional API breakage.
 
 ## [Unreleased]
 
+## [0.8.0](https://github.com/KarpelesLab/univdreams/compare/v0.7.0...v0.8.0) - 2026-12-21
+
+### Changed
+
+- read the run loop's debug env vars once per run, not per instruction
+- [**breaking**] run AArch64 guests on rsemu's A64 core
+- [**breaking**] run x86 guests on rsemu's x86 core and guest memory on rsemu
+- [**breaking**] make the public API safe to grow without breaking releases
+
 ## [0.7.0](https://github.com/KarpelesLab/univdreams/compare/v0.6.0...v0.7.0) - 2026-12-20
 
 ### Documentation
