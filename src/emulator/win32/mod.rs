@@ -1900,6 +1900,13 @@ pub fn run_until_sentinel(
     // front-ends can ask "how many did this top-level call
     // burn?" without subtracting from a stale snapshot.
     state.instructions_executed = 0;
+    // Debugging aids, read once per run rather than on every instruction.
+    let trace_range: Option<(u32, u32)> = std::env::var("UD_TRACE_RANGE").ok().and_then(|r| {
+        let (lo, hi) = r.split_once(',')?;
+        let parse = |v: &str| u32::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok();
+        Some((parse(lo).unwrap_or(0), parse(hi).unwrap_or(0)))
+    });
+    let trace_wild_jump = std::env::var("UD_TRACE_WILD_JUMP").is_ok();
     loop {
         // Honour any yield request the most recently dispatched
         // stub left behind. Phase 3 of the scheduler refactor:
@@ -2063,10 +2070,8 @@ pub fn run_until_sentinel(
         // (UD_TRACE_RANGE=lo,hi). Useful when you've narrowed
         // a trap to a specific small function and want to see
         // the exact instruction that mis-jumps.
-        if let Ok(range) = std::env::var("UD_TRACE_RANGE") {
-            if let Some((lo_s, hi_s)) = range.split_once(',') {
-                let lo = u32::from_str_radix(lo_s.trim_start_matches("0x"), 16).unwrap_or(0);
-                let hi = u32::from_str_radix(hi_s.trim_start_matches("0x"), 16).unwrap_or(0);
+        if let Some((lo, hi)) = trace_range {
+            {
                 if pre_step_eip >= lo && pre_step_eip <= hi {
                     use crate::emulator::emulator::regs::Reg32;
                     let esp = cpu.regs.get32(Reg32::Esp);
@@ -2094,7 +2099,7 @@ pub fn run_until_sentinel(
         }
         match cpu.step(mmu) {
             Ok(StepOk::Continued) => {
-                if std::env::var("UD_TRACE_WILD_JUMP").is_ok() {
+                if trace_wild_jump {
                     state.cur_thread_mut().last_eip_before_wild = pre_step_eip;
                 }
                 continue;
@@ -2127,7 +2132,7 @@ pub fn run_until_sentinel(
                 if cpu.is_code16() && std::env::var("UD_NE_DEBUG").is_ok() {
                     eprintln!("TRAP {t} | {}", cpu.seg_state());
                 }
-                if std::env::var("UD_TRACE_WILD_JUMP").is_ok() {
+                if trace_wild_jump {
                     let last = state.cur_thread().last_eip_before_wild;
                     let esp = cpu.regs.get32(crate::emulator::emulator::regs::Reg32::Esp);
                     eprintln!(
